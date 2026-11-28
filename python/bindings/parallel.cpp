@@ -12,6 +12,10 @@
 #include <string>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 namespace dualmesh::bindings
 {
 
@@ -41,6 +45,12 @@ bindParallel(py::module_ & m)
         &GatherScatter::haveGslib,
         "Whether the extension was built with gslib, the gather-scatter of Nek5000.");
   m.def("petsc_version", &petsc::version, "PETSc's version, or an empty string without PETSc.");
+  m.def("clear_unread_options",
+        &petsc::clearUnreadOptions,
+        "Start a new record of the PETSc options that the solvers take and read.");
+  m.def("refuse_unread_options",
+        &petsc::refuseUnreadOptions,
+        "Refuse the PETSc options given since the last call that no solver read.");
   m.def("finalize_mpi",
         &Communicator::finalize,
         "Shut MPI down if this library started it; registered as an interpreter exit hook by "
@@ -69,6 +79,18 @@ bindParallel(py::module_ & m)
       "mpi_size",
       []() { return Communicator::world().size(); },
       "The number of processes, or 1 in a serial run.");
+  m.def(
+      "openmp_threads",
+      []()
+      {
+#ifdef _OPENMP
+        return omp_get_max_threads();
+#else
+        return 1;
+#endif
+      },
+      "The number of OpenMP threads of each process: OMP_NUM_THREADS, or the number of cores, "
+      "or 1 in a build without OpenMP.");
   m.def(
       "partition_mesh",
       [](std::shared_ptr<Mesh> mesh, int num_parts, const std::string & method)

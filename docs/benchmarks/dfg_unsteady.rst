@@ -39,7 +39,10 @@ projection takes the do-nothing outflow as the prescribed pressure
 :math:`p = 0`, with the natural condition
 :math:`\mu\, \partial \mathbf{v} / \partial n = 0` on the velocity.
 ``flow.force`` gives the force of the fluid on the cylinder at every step from
-the reactions of its prescribed velocities.  The meshes are those of
+the reactions of its prescribed velocities.  The input has no postprocessor of
+the force of a fluid and no function that runs after each step, so the setup
+builds the problem at the developer layer, :class:`dualmesh.engine.Problem`.
+The meshes are those of
 :doc:`dfg_steady` with :math:`h = 0.005` and 0.0025.
 
 .. code-block:: python
@@ -52,7 +55,7 @@ the reactions of its prescribed velocities.  The meshes are those of
    import dfg_mesh
 
    mesh = dualmesh.read_mesh(str(dfg_mesh.build(0.005, "dfg.msh")))
-   problem = dualmesh.Problem(mesh, method="DMCDM")  # Or "FEM"
+   problem = dualmesh.engine.Problem(mesh, method="DMCDM")  # Or "FEM"
    flow = problem.add_physics(
        "fluid_dynamics",
        density=1.0,
@@ -70,7 +73,7 @@ the reactions of its prescribed velocities.  The meshes are those of
        history.append((t, 20 * force["x"], 20 * force["y"]))  # 2 / (rho U^2 D) = 20
 
    problem.set_time_step_callback(record)
-   problem.solve_transient(end_time=10.0, time_step=1e-3, time_stepper="cfl", courant_number=0.5)
+   problem.solve_transient(end_time=10.0, time_step=1e-3, step_control={"by": "Courant"}, Courant_number=0.5)
 
 The script measures the last three full cycles of the lift before
 :math:`t = 10`, each from one minimum of the lift to the next.  They give the

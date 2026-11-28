@@ -20,7 +20,7 @@ from dualmesh import units
 
 def slab(num_elements=40, method="dmcdm"):
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=num_elements)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature")
     problem.add_kernel("time_derivative", variable="temperature")
@@ -61,7 +61,7 @@ def test_time_schemes_converge_at_their_order(time_scheme, order):
     """
     reference = slab(num_elements=100)
     reference.solve_transient(
-        end_time=0.02, time_step=1.0e-5, time_scheme=time_scheme, time_stepper="fixed"
+        end_time=0.02, time_step=1.0e-5, time_scheme=time_scheme, step_control={"by": "fixed"}
     )
     exact_in_time = reference.values("temperature")
 
@@ -69,7 +69,7 @@ def test_time_schemes_converge_at_their_order(time_scheme, order):
     for dt in (0.002, 0.001, 0.0005):
         problem = slab(num_elements=100)
         problem.solve_transient(
-            end_time=0.02, time_step=dt, time_scheme=time_scheme, time_stepper="fixed"
+            end_time=0.02, time_step=dt, time_scheme=time_scheme, step_control={"by": "fixed"}
         )
         errors.append(float(numpy.abs(problem.values("temperature") - exact_in_time).max()))
     rates = [numpy.log2(errors[i] / errors[i + 1]) for i in range(2)]
@@ -97,14 +97,20 @@ def test_forward_Euler_is_stable_below_the_critical_step_and_unstable_above():
     critical = h * h / (2.0 * numpy.sin((N - 1) * numpy.pi / (2 * N)) ** 2)
     stable = slab(num_elements=N)
     stable.solve_transient(
-        end_time=0.1, time_step=0.1 * critical, time_scheme="forward_Euler", time_stepper="fixed"
+        end_time=0.1,
+        time_step=0.1 * critical,
+        time_scheme="forward_Euler",
+        step_control={"by": "fixed"},
     )
     assert numpy.isfinite(stable.values("temperature")).all()
     assert error(stable, 0.1) < 1e-2
 
     unstable = slab(num_elements=N)
     unstable.solve_transient(
-        end_time=0.2, time_step=2.0 * critical, time_scheme="forward_Euler", time_stepper="fixed"
+        end_time=0.2,
+        time_step=2.0 * critical,
+        time_scheme="forward_Euler",
+        step_control={"by": "fixed"},
     )
     assert numpy.abs(unstable.values("temperature")).max() > 1.0e3
 
@@ -121,7 +127,7 @@ def test_the_error_of_a_theta_step_is_estimated_from_one_solve(time_scheme):
         end_time=0.1,
         time_step=1e-4,
         time_scheme="Crank-Nicolson",
-        time_stepper="fixed",
+        step_control={"by": "fixed"},
         report="none",
     )
     errors = []
@@ -131,7 +137,7 @@ def test_the_error_of_a_theta_step_is_estimated_from_one_solve(time_scheme):
             end_time=0.1,
             time_step=1e-3,
             time_scheme=time_scheme,
-            time_stepper="error",
+            step_control={"by": "error"},
             error_tolerance=tolerance,
             report="none",
         )
@@ -152,7 +158,7 @@ def test_the_error_of_a_step_leaves_out_the_algebraic_variables():
         end_time=0.1,
         time_step=1e-3,
         time_scheme="Crank-Nicolson",
-        time_stepper="error",
+        step_control={"by": "error"},
         error_tolerance=tolerance,
         report="none",
     )
@@ -163,7 +169,7 @@ def test_the_error_of_a_step_leaves_out_the_algebraic_variables():
         end_time=0.1,
         time_step=1e-3,
         time_scheme="Crank-Nicolson",
-        time_stepper="error",
+        step_control={"by": "error"},
         error_tolerance=tolerance,
         report="none",
     )
@@ -180,7 +186,7 @@ def test_a_step_that_is_too_inaccurate_is_rejected_and_retried():
         end_time=0.1,
         time_step=0.05,
         time_scheme="Crank-Nicolson",
-        time_stepper="error",
+        step_control={"by": "error"},
         error_tolerance=1e-8,
     )
     assert result.converged
@@ -194,7 +200,7 @@ def test_a_nonlinear_step_that_will_not_converge_is_rejected_and_retried():
     too large for the iteration limit, the stepper must cut back and recover
     rather than fail."""
     mesh = dualmesh.generate_line_mesh(start=0.0, end=0.05, num_elements=20)
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     problem.add_variable("temperature")
     problem.set_values("temperature", numpy.full(mesh.num_nodes, 300.0))
     problem.add_kernel("diffusion", variable="temperature", diffusivity=20.0)
@@ -210,14 +216,14 @@ def test_a_nonlinear_step_that_will_not_converge_is_rejected_and_retried():
         "Neumann",
         "right",
         variable="temperature",
-        flux=f"-{sigma!r}*0.9*(temperature^4 - 300^4)",
+        inflow=f"-{sigma!r}*0.9*(temperature^4 - 300^4)",
     )
     result = problem.solve_transient(
         end_time=400.0,
         time_step=400.0,
         time_scheme="backward_Euler",
-        time_stepper="iteration",
-        max_iterations=2,
+        step_control={"by": "iterations"},
+        maximum_iterations=2,
         cutback_factor=0.25,
     )
     assert result.converged
@@ -230,7 +236,7 @@ def test_the_run_reports_a_failure_instead_of_grinding_to_a_halt():
     """A step that can never converge must end the run with a clear error
     rather than halving the step for ever."""
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=10)
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_kernel("time_derivative", variable="u")
@@ -242,10 +248,10 @@ def test_the_run_reports_a_failure_instead_of_grinding_to_a_halt():
         problem.solve_transient(
             end_time=1.0,
             time_step=0.5,
-            time_stepper="iteration",
-            max_iterations=5,
-            min_time_step=1e-6,
-            max_rejected_steps=4,
+            step_control={"by": "iterations"},
+            maximum_iterations=5,
+            minimum_time_step=1e-6,
+            maximum_rejected_steps=4,
         )
 
 
@@ -268,23 +274,23 @@ def test_the_distributed_solver_takes_the_same_steps():
         values[[0, -1]] = 0.0
         problem.set_values("temperature", values)
 
-    serial = dualmesh.Problem(mesh)
+    serial = dualmesh.engine.Problem(mesh)
     define(serial)
     serial_result = serial.solve_transient(
         end_time=0.1,
         time_step=0.001,
         time_scheme="Crank-Nicolson",
-        time_stepper="error",
+        step_control={"by": "error"},
         error_tolerance=1e-6,
     )
 
-    distributed = dualmesh.Problem(mesh, distributed=True)
+    distributed = dualmesh.engine.Problem(mesh, distributed=True)
     define(distributed)
     distributed_result = distributed.solve_transient(
         end_time=0.1,
         time_step=0.001,
         time_scheme="Crank-Nicolson",
-        time_stepper="error",
+        step_control={"by": "error"},
         error_tolerance=1e-6,
     )
     assert distributed_result.time_steps == serial_result.time_steps
@@ -297,7 +303,7 @@ def test_a_step_that_lands_on_a_time_leaves_no_sliver():
     two equal steps of 0.00515, so no step is below half the given step.  A sliver of 0.0003
     would leave the step after it, in a run that goes on, 33 times larger."""
     result = slab().solve_transient(
-        end_time=0.1003, time_step=0.01, time_stepper="fixed", report="none"
+        end_time=0.1003, time_step=0.01, step_control={"by": "fixed"}, report="none"
     )
     times = [time for time, _ in result.step_history]
     steps = numpy.array([step for _, step in result.step_history])
@@ -309,9 +315,9 @@ def test_the_step_after_two_close_output_times_grows_by_at_most_twice(tmp_path):
     """Output times 0.1 and 0.1003 force a step of 0.0003.  The steps after it double back to the
     given step of 0.01, so no step is more than twice the one before it, below the ratio
     1 + sqrt(2) at which the backward difference of order 2 is zero-stable."""
-    output = dualmesh.Output(directory=str(tmp_path), times=[0.1, 0.1003, 0.2])
+    output = dualmesh.Output(file=str(tmp_path / "output"), times=[0.1, 0.1003, 0.2])
     result = slab().solve_transient(
-        end_time=0.2, time_step=0.01, time_stepper="fixed", output=output, report="none"
+        end_time=0.2, time_step=0.01, step_control={"by": "fixed"}, output=output, report="none"
     )
     times = numpy.array([time for time, _ in result.step_history])
     steps = numpy.array([step for _, step in result.step_history])
@@ -326,11 +332,11 @@ def test_a_fixed_step_that_may_not_grow_still_returns_after_two_close_output_tim
     0.0003 forced by the output times 0.1 and 0.1003 is not its choice, so the steps after it
     double back to the given step of 0.01 (0.0006, 0.0012, 0.0024, 0.0048, 0.0096, then 0.01)
     instead of staying at twice the forced step."""
-    output = dualmesh.Output(directory=str(tmp_path), times=[0.1, 0.1003, 0.2])
+    output = dualmesh.Output(file=str(tmp_path / "output"), times=[0.1, 0.1003, 0.2])
     result = slab().solve_transient(
         end_time=0.2,
         time_step=0.01,
-        time_stepper="fixed",
+        step_control={"by": "fixed"},
         growth_factor=1.0,
         output=output,
         report="none",
@@ -354,9 +360,9 @@ def test_the_error_stepper_across_two_close_output_times_keeps_the_step_ratio_st
     margin of about 0.4 and needs no tolerance.  The landing time is compared to 1e-12 and the
     forced step to a relative 1e-9, both far above the rounding of one sum or difference of
     times near 0.1, which is about 1e-17."""
-    output = dualmesh.Output(directory=str(tmp_path), times=[0.1, 0.1003, 0.2])
+    output = dualmesh.Output(file=str(tmp_path / "output"), times=[0.1, 0.1003, 0.2])
     result = slab().solve_transient(
-        end_time=0.2, time_step=0.01, time_stepper="error", output=output, report="none"
+        end_time=0.2, time_step=0.01, step_control={"by": "error"}, output=output, report="none"
     )
     times = numpy.array([time for time, _ in result.step_history])
     steps = numpy.array([step for _, step in result.step_history])

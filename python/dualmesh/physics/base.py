@@ -14,7 +14,10 @@ import difflib
 import re
 from typing import ClassVar
 
+from ..model.engine_form import engine_text
+from ..model.syntax import quantity_pattern
 from ..parameters import InputError, check_keywords, describe_fields, suggestion
+from .formulas import declared_units, lower_parameters, problem_context
 
 #: Type name -> class, for the physics and the couplings.
 _REGISTRY: dict[str, type] = {}
@@ -101,13 +104,21 @@ def unique_name(type_name: str, taken) -> str:
     return name
 
 
-def problem_method(physics) -> str:
-    """The method of a problem that leaves it out, from its physics: DMCDM, the dual mesh control
-    domain method, when one of them is a fluid_dynamics of the equal_order formulation, and FEM,
-    the finite element method, otherwise.  A problem takes one method, so a solid or a heat
-    conduction beside such a flow takes DMCDM, which solves it too."""
-    flow = any(p.type_name == "fluid_dynamics" and p.formulation == "equal_order" for p in physics)
-    return "DMCDM" if flow else "FEM"
+def flow_formulation(given: str | None, FEM_given_on_quadratic_mesh: bool) -> str:
+    """The formulation of a flow: the one given, and otherwise Taylor-Hood, which is stable
+    without stabilisation, where it applies (the method FEM given on a quadratic mesh), and
+    equal_order elsewhere."""
+    if given is not None:
+        return given
+    return "Taylor-Hood" if FEM_given_on_quadratic_mesh else "equal_order"
+
+
+def problem_method(flow_formulations) -> str:
+    """The method of a problem that leaves it out, from the formulations of its flows: DMCDM, the
+    dual mesh control domain method, when one of them is equal_order, and FEM, the finite element
+    method, otherwise.  A problem takes one method, so a solid or a heat conduction beside such a
+    flow takes DMCDM, which solves it too."""
+    return "DMCDM" if "equal_order" in flow_formulations else "FEM"
 
 
 #: Keywords of a boundary condition written as text that are passed on to its objects; any
@@ -118,8 +129,9 @@ CONDITION_PARAMETERS = ("point",)
 def _expand_conditions(condition, parameters: dict, where: str) -> list[str]:
     """The texts of ``condition`` (one text or a list) with the definitions
     among ``parameters`` written into them, and those definitions removed
-    from ``parameters``.  A number is written as its value and a text, in
-    parentheses, as itself.  A definition may use the ones before it."""
+    from ``parameters``.  A number is written as its value, a value in SI
+    units, and a text, in parentheses, as itself, such as ``"[150 N]"``.  A
+    definition may use the ones before it."""
     texts = [condition] if isinstance(condition, str) else list(condition)
     names = [k for k in parameters if k not in CONDITION_PARAMETERS]
     definitions = {k: parameters.pop(k) for k in names}
@@ -127,8 +139,9 @@ def _expand_conditions(condition, parameters: dict, where: str) -> list[str]:
         return texts
 
     def substitute(text: str, known: dict) -> str:
+        # A quantity such as [150 N] keeps the symbols of its unit.
         return re.sub(
-            r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*",
+            rf"{quantity_pattern}|(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*",
             lambda m: known.get(m.group(0), m.group(0)),
             text,
         )
@@ -185,9 +198,10 @@ def condition_sides(condition: str) -> tuple[str, str]:
     return condition[: match.start()].strip(), condition[match.end() :].strip()
 
 
-def list_items(text: str, size: int, where: str) -> list[str]:
+def list_items(text: str, size: int | None, where: str) -> list[str]:
     """The items of a vector written as text, [a, b, c], split at the commas
-    outside parentheses."""
+    outside parentheses and brackets.  A ``size`` that is not None is the
+    number of items the vector needs."""
     text = text.strip()
     if not (text.startswith("[") and text.endswith("]")):
         raise InputError(f"{where}: give the vector as [a, b] with one value per component.")
@@ -201,7 +215,7 @@ def list_items(text: str, size: int, where: str) -> list[str]:
         depth -= char in ")]"
         current += char
     items.append(current.strip())
-    if len(items) != size:
+    if size is not None and len(items) != size:
         raise InputError(
             f"{where}: the vector has {len(items)} values, and it needs {size}, one per component."
         )
@@ -231,6 +245,7 @@ class Physics:
     # ---- set up by Problem.add_physics ---------------------------------
     def _attach(self, problem) -> None:
         self._problem = problem
+        self._lower_formulas(problem_context(problem, [self]))
         self._built = False
         self._coupled: dict = {}
         # The boundaries of the word "fixed", and of each variable whose value a condition sets.
@@ -261,6 +276,25 @@ class Physics:
     def _variable_order(self) -> dict:
         return {}
 
+    def _formula_units(self) -> dict:
+        """The parameters whose text is a formula, with the unit of each: those that declare a
+        unit."""
+        return declared_units(self)
+
+    def _lower_formulas(self, context) -> None:
+        """Replace the text of each parameter of :meth:`_formula_units` by the text of the
+        engine, read by the model language in ``context`` (:mod:`dualmesh.physics.formulas`)."""
+        lower_parameters(self, context, self._formula_units(), label(self.type_name, self.name))
+
+    def _formula(self, value, unit: str, where: str, name: str, symbols=None):
+        """One value of a condition of this physics in ``unit``, as the engine takes it."""
+        context = problem_context(self._problem, [self])
+        return context.lower(value, unit, where, name, symbols)
+
+    def _variable_unit(self, variable: str) -> str:
+        """The SI unit of a variable of the problem, one of this physics or another."""
+        return self._variable_units().get(variable) or self._problem.variable_unit(variable)
+
     def _variable_units(self) -> dict:
         """The SI unit of each variable of the physics."""
         return {}
@@ -278,9 +312,8 @@ class Physics:
     # ---- conditions and extra terms ------------------------------------
     #: The name of the normal flux in a boundary condition written as text, e.g. heat_flux.
     flux_name: ClassVar[str] = ""
-    #: Words of the physics for kernels of the object reference: word -> (type, {parameter of
-    #: the physics: parameter of the object}), e.g., heat_source -> body_force.
-    kernel_words: ClassVar[dict] = {}
+    #: The SI unit of the normal flux of ``flux_name``.
+    flux_unit: ClassVar[str] = ""
 
     def add_boundary_condition(self, condition, boundary=None, **parameters):
         """Add a boundary condition, written as text, on the side sets or
@@ -290,21 +323,25 @@ class Physics:
         boundary, and the name of the normal flux of the physics on the left
         prescribes the flux through it, along the outward normal: ``heat_flux``
         (the heat leaving the body) for ``heat_conduction``, ``traction``,
-        ``total_force`` and ``pressure`` for ``solid_mechanics``,
-        ``normal_flux`` for ``general_form_PDE``.  The right side is an
-        expression of x, y, z, t, the functions, the properties and the
-        fields.  A list of texts adds each.  Three words need no data:
+        ``total_force`` and ``surface_pressure`` for ``solid_mechanics``,
+        ``normal_flux`` for ``general_form_PDE``.  The right side is a
+        formula of the model language of the case files in the unit of the
+        left side, which reads the position, the time ``t``, the fields and
+        the variables of the problem: a bare number is a value in SI units,
+        and a number in square brackets with its unit is converted to SI
+        (:mod:`dualmesh.physics.formulas`).  A list of texts adds each.  Three words need no data:
         ``"fixed"`` (every displacement zero), ``"symmetry"`` (the normal
         displacement zero) and ``"periodic"`` (with ``primary`` and
         ``secondary``).  A value prescribed at one ``point`` in place of a
         boundary holds the node closest to it, for example the level of the
         pressure of an enclosed flow.  Any other keyword is a definition that
-        the text uses by its name, a number or an expression, as in
+        the text uses by its name, a number or a formula, as in
         ``add_physics``::
 
             heat.add_boundary_condition("temperature = 300", boundary="left")
             flow.add_boundary_condition("pressure = 0", point=[0.5, 0.0])
             heat.add_boundary_condition("heat_flux = 75*(temperature - 293)", boundary="top")
+            heat.add_boundary_condition("temperature = [26.85 degC]", boundary="right")
             solid.add_boundary_condition("fixed", boundary="jaws")
             solid.add_boundary_condition("total_force = [0, -F, 0]", boundary="grip", F=150.0)
         """
@@ -353,12 +390,24 @@ class Physics:
     def _text_condition(self, condition: str, boundary, parameters: dict):
         """A boundary condition written as text: a variable of the physics
         on the left prescribes its value, and the name of the normal flux of
-        the physics (``flux_name``) prescribes the flux."""
+        the physics (``flux_name``) prescribes the flux.  The right side is a
+        formula of the model language in the unit of the left side, and a
+        condition that the case files lowered before (an ``engine_text``)
+        passes as it is."""
         problem = self._problem
         where = f"{label(self.type_name, self.name)}, boundary condition '{condition}'"
+        lowered = isinstance(condition, engine_text)
+        left, right = condition_sides(condition)
+
+        def formula(value: str, unit: str) -> str:
+            return value if lowered else self._formula(value, unit, where, left)
+
+        def nonzero(values: list, unit: str) -> list:
+            # The components of a vector, each lowered, without those that are zero.
+            return [(i, formula(v, unit)) for i, v in enumerate(values) if v not in ("0", "0.0")]
+
         point = parameters.pop("point", None)
         if point is not None:
-            left, right = condition_sides(condition)
             if boundary is not None:
                 raise InputError(f"{where}: give a boundary or a point, not both.")
             if left not in self.variable_names():
@@ -369,25 +418,32 @@ class Physics:
                 "point_Dirichlet",
                 variable=left,
                 point=[float(c) for c in point],
-                value=right,
+                value=formula(right, self._variable_unit(left)),
                 **parameters,
             )
         if boundary is None:
             mesh = problem.mesh
             names = sorted(set(mesh.sideset_names()) | set(mesh.nodeset_names()))
             raise InputError(f"{where}: give boundary, one or more of: {', '.join(names)}.")
-        left, right = condition_sides(condition)
         variables = self.variable_names()
-        if getattr(self, "_structural", False) and left in ("traction", "total_force", "pressure"):
+        if getattr(self, "_structural", False) and left in (
+            "traction",
+            "total_force",
+            "surface_pressure",
+        ):
             raise InputError(
-                f"{where}: the {self.formulation} formulation takes its loads as transverse_load, axial_load and in_plane_load of add_physics; a boundary condition prescribes its variables ({', '.join(variables)})."
+                f"{where}: the {self.formulation} formulation takes its loads as parameters of add_physics ({', '.join(self._load_names())}), and a boundary condition prescribes its variables ({', '.join(variables)})."
             )
         if left in variables:
             self._prescribed.setdefault(left, []).extend(boundary_names(boundary))
             return problem.add_boundary_condition(
-                "Dirichlet", boundary, variable=left, value=right, **parameters
+                "Dirichlet",
+                boundary,
+                variable=left,
+                value=formula(right, self._variable_unit(left)),
+                **parameters,
             )
-        if self.vector and left == "pressure" and self.flux_name == "traction":
+        if self.vector and left == "surface_pressure" and self.flux_name == "traction":
             # A pressure p on the surface: the traction -p n.
             # At finite strain the pressure follows the deformed surface.
             if getattr(self, "_finite", False):
@@ -395,53 +451,46 @@ class Physics:
             return problem.add_boundary_condition(
                 "pressure",
                 boundary,
-                displacements=variables[: self._dimension()],
-                pressure=right,
+                displacement=variables[: self._dimension()],
+                value=formula(right, "Pa"),
                 **parameters,
             )
         if self.vector and left == "total_force" and self.flux_name == "traction":
             components = variables[: self._dimension()]
-            values = list_items(right, len(components), where)
-            for variable, value in zip(components, values):
-                if value not in ("0", "0.0"):
-                    problem.add_boundary_condition(
-                        "traction", boundary, variable=variable, total_force=value, **parameters
-                    )
+            for i, value in nonzero(list_items(right, len(components), where), "N"):
+                problem.add_boundary_condition(
+                    "traction", boundary, variable=components[i], total_force=value, **parameters
+                )
             return None
         if self.flux_name and left == self.flux_name:
             if not self.vector:
-                # Neumann takes the flux entering the body, -n . q.
+                # Neumann takes the inflow, the flux entering the body, -n . q.
+                inflow = f"-({formula(right, self.flux_unit)})"
                 return problem.add_boundary_condition(
-                    "Neumann", boundary, variable=variables[0], flux=f"-({right})", **parameters
+                    "Neumann", boundary, variable=variables[0], inflow=inflow, **parameters
                 )
             components = variables[: self._dimension()]
-            values = list_items(right, len(components), where)
-            for variable, value in zip(components, values):
-                if value not in ("0", "0.0"):
-                    problem.add_boundary_condition(
-                        "traction", boundary, variable=variable, traction=value, **parameters
-                    )
+            for i, value in nonzero(list_items(right, len(components), where), self.flux_unit):
+                problem.add_boundary_condition(
+                    "traction", boundary, variable=components[i], value=value, **parameters
+                )
             return None
         names = [self.flux_name] if self.flux_name else []
         if self.flux_name == "traction":
-            names += ["total_force", "pressure"]
+            names += ["total_force", "surface_pressure"]
         accepted = ", ".join(variables) + (f" or {', '.join(names)}" if names else "")
         raise InputError(
             f"{where}: the left side is a variable of this physics (its value on the boundary) or the name of its normal flux: {accepted}."
         )
 
     def add_kernel(self, kernel: str, **parameters):
-        """Add a term of the object reference (or a word of this physics,
-        such as ``"heat_source"`` of ``heat_conduction``) to the equations of
-        this physics.  The variable is filled in for a physics with one
-        variable, and must be given for one with several::
+        """Add a term of the object reference to the equations of this physics.  The variable
+        is filled in for a physics with one variable, and must be given for one with several::
 
-            heat.add_kernel("heat_source", heat_source=2.0e8, block=["wall"])
+            heat.add_kernel("body_force", source=2.0e8, block=["wall"])
         """
-        if kernel in self.kernel_words:
-            kernel, renames = self.kernel_words[kernel]
-            parameters = {renames.get(k, k): v for k, v in parameters.items()}
         variables = self.variable_names()
+
         if "variable" not in parameters:
             if len(variables) != 1:
                 raise InputError(
@@ -515,6 +564,11 @@ class Coupling:
             raise InputError(f"{where}: the {key} physics belongs to another problem.")
         setattr(self, key, physics)
         return physics
+
+    def _lower_formulas(self, context) -> None:
+        """Replace the text of each parameter that declares a unit by the text of the engine,
+        read by the model language in ``context``, as :meth:`Physics._lower_formulas` does."""
+        lower_parameters(self, context, declared_units(self), label(self.type_name, self.name))
 
     def _apply(self, problem) -> None:
         """Change the physics before they are built."""

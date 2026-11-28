@@ -908,7 +908,7 @@ known, and its observed order between two meshes is
 physics of the equations.  Each physics states in SymPy the flux and the source
 of the objects it generates, so the forcing comes from the equations that the
 code assembles, with the metric factors of the axisymmetric and spherical
-divergences.  :meth:`~dualmesh.Problem.error_norms` measures the error in the
+divergences.  :meth:`~dualmesh.engine.Problem.error_norms` measures the error in the
 two norms of the convergence theory,
 
 .. math::
@@ -957,7 +957,10 @@ a test can afford are still pre-asymptotic.  The two-dimensional sequences use
 4, 8, 16 and 32 elements per side.  The three-dimensional ones use 3, 6 and 12
 for linear elements and 2, 4 and 8 for quadratic ones.
 
-To run your own study, copy the pattern of the tests:
+To run your own study, copy the pattern of the tests.  The study of
+:class:`~dualmesh.mms.ManufacturedSolution` works at the developer layer, so
+it takes the physics by the name and the parameters of
+:meth:`dualmesh.engine.Problem.add_physics`:
 
 .. code-block:: python
 

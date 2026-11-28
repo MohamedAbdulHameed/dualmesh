@@ -5,8 +5,16 @@ A conservation law says that what enters a region equals what leaves it plus wha
 reactions (the residual at the nodes of prescribed values) are the conductive heat flux or the
 force that the prescribed boundaries put into the domain.  With the sources, the boundary fluxes
 and the storage they close the balance exactly where the discretisation conserves: to round-off,
-which the tests check, with Newton's method taken to the round-off level.  Where it does not (the source form of the advection in the penalty and
-Taylor-Hood formulations of a flow) the test states the measured gap.
+which the tests check, with Newton's method taken to the round-off level.  Where it does not (the
+source form of the advection in the penalty and Taylor-Hood formulations of a flow) the test states
+the measured gap.
+
+The tests build each problem as an input, whose postprocessors give the reactions, the flows
+through boundaries and the integrals over them.  A test builds it on the engine where it reads
+what the results of the input do not hold: the residual of the advection, the node measures of
+the lumped storage, and the rate form of a storage, which the conservation law of a model does
+not write.  The refusal of a flow that carries another heat capacity than it stores is a check
+of the engine, since the input gives the flow and the heat one density.
 """
 
 from __future__ import annotations
@@ -15,11 +23,20 @@ import dualmesh
 import numpy
 import pytest
 from dualmesh._core import InputError
+from helpers import rectangle_mesh
 
 methods = ["FEM", "DMCDM"]
 exact = 1e-11
 #: Newton's method to the round-off level of every equation, so that the balances close to it.
 to_round_off = {"relative_tolerance": 1e-14}
+
+
+def rectangle(x, y, cells, element_type="Quad4", coordinates="cartesian"):
+    """A problem of the input on the rectangle x[0] < x < x[1], y[0] < y < y[1] of cells[0] by
+    cells[1] generated cells of the shape and the order of element_type."""
+    mesh = rectangle_mesh((x[1] - x[0], y[1] - y[0]), cells, element_type, (x[0], y[0]))
+    options = {} if coordinates == "cartesian" else {"coordinate_system": coordinates}
+    return dualmesh.Problem({"mesh": {**mesh, **options}})
 
 
 def reaction(problem, variable, boundaries):
@@ -62,23 +79,37 @@ def advective_outflow(problem, kernel, variable, coefficient):
 def test_steady_conduction(method, element_type, coordinates):
     """The heat that the prescribed temperature takes away equals the heat source plus the heat
     that flows in through a given flux and a convective (Robin) condition."""
-    mesh = dualmesh.generate_rectangle_mesh(0.5, 1.5, 0, 1, 6, 5, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method=method, coordinates=coordinates)
-    heat = problem.add_physics(
-        "heat_conduction", thermal_conductivity="1 + 0.5*x", heat_source="10 + 5*x*y"
+    plate = rectangle((0.5, 1.5), (0, 1), (6, 5), element_type, coordinates)
+    plate.method(method)
+    plate.physics("heat_conduction")
+    # The first coordinate is x, or the radius r in axisymmetric coordinates, and the second y,
+    # or the axial coordinate z.
+    first, second = ("r", "z") if coordinates == "axisymmetric" else ("x", "y")
+    plate.properties(
+        thermal_conductivity=f"[1 W/(m*K)] + [0.5 W/(m^2*K)]*{first}",
+        volumetric_heat_source=f"[10 W/m^3] + [5 W/m^5]*{first}*{second}",
     )
-    heat.add_boundary_condition("temperature = 0", boundary="left")
-    heat.add_boundary_condition("heat_flux = 3", boundary="right")
-    heat.add_boundary_condition("heat_flux = 2*(temperature - 1)", boundary="top")
-    problem.solve(report="none", **to_round_off)
+    plate.boundary_conditions("left", temperature="0 K")
+    plate.boundary_conditions("right", heat_flux="3 W/m^2")
+    plate.boundary_conditions(
+        "top",
+        convection={"heat_transfer_coefficient": "2 W/(m^2*K)", "ambient_temperature": "1 K"},
+    )
+    plate.postprocessors("heat_out_left", flow="heat_flux", boundary="left")
+    plate.postprocessors("area_right", integral=1, boundary="right")
+    plate.postprocessors("area_top", integral=1, boundary="top")
+    plate.postprocessors("temperature_top", integral="temperature", boundary="top")
+    plate.solver(**to_round_off)
+    solution = plate.solve(report="none")
     # The integral of the source 10 + 5 x y over [0.5, 1.5] x [0, 1], with 2 pi r in axisymmetry.
     if coordinates == "axisymmetric":
         source = 2 * numpy.pi * (10 * 1.0 + 5 * (1.5**3 - 0.5**3) / 3 * 0.5)
     else:
         source = 10 * 1.0 + 5 * 1.0 * 0.5
-    given = 3 * problem.boundary_area("right")
-    robin = 2 * (problem.boundary_integral("temperature", "top") - problem.boundary_area("top"))
-    balance = reaction(problem, "temperature", ["left"]) + source - given - robin
+    final = {name: solution.postprocessor(name)[-1] for name in solution.postprocessor_names()}
+    given = 3 * final["area_right"]
+    robin = 2 * (final["temperature_top"] - final["area_top"])
+    balance = -final["heat_out_left"] + source - given - robin
     assert abs(balance) < exact * source, balance
 
 
@@ -88,30 +119,28 @@ def test_steady_conduction(method, element_type, coordinates):
 def test_transient_conduction(method, element_type, time_scheme):
     """Over a step of the theta method the stored heat rho c_p dT/dt equals the source, the flux
     given at a boundary and the reaction, each at its weight of the two time levels."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 6, 5, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method=method)
-    heat = problem.add_physics(
-        "heat_conduction",
-        thermal_conductivity=1.0,
-        density=2.0,
-        specific_heat=3.0,
-        heat_source=10.0,
-        initial_condition="x*(1 - x)*y",
+    plate = rectangle((0, 1), (0, 1), (6, 5), element_type)
+    plate.method(method)
+    plate.physics("heat_conduction")
+    plate.properties(
+        thermal_conductivity="1 W/(m*K)",
+        density="2 kg/m^3",
+        specific_heat_capacity="3 J/(kg*K)",
+        volumetric_heat_source="10 W/m^3",
     )
-    heat.add_boundary_condition("temperature = 0", boundary="left")
-    heat.add_boundary_condition("heat_flux = 3", boundary="right")
-    problem.initialize()
-    start = problem.integrate("temperature")
-    problem.solve_transient(
-        end_time=0.05,
-        time_step=0.05,
-        time_scheme=time_scheme,
-        time_stepper="fixed",
-        report="none",
-        **to_round_off,
+    plate.initial_conditions(temperature="[1 K/m^3]*x*(1 - x)*y")
+    plate.boundary_conditions("left", temperature="0 K")
+    plate.boundary_conditions("right", heat_flux="3 W/m^2")
+    plate.postprocessors("heat_out_left", flow="heat_flux", boundary="left")
+    plate.postprocessors("integral", integral="temperature")
+    plate.time(
+        end_time="0.05 s", time_step="0.05 s", time_scheme=time_scheme, step_control={"by": "fixed"}
     )
-    storage = 6.0 * (problem.integrate("temperature") - start) / 0.05
-    balance = reaction(problem, "temperature", ["left"]) + 10.0 - 3.0 - storage
+    plate.solver(**to_round_off)
+    solution = plate.solve(report="none")
+    integral = solution.postprocessor("integral")
+    storage = 6.0 * (integral[-1] - integral[0]) / 0.05
+    balance = -solution.postprocessor("heat_out_left")[-1] + 10.0 - 3.0 - storage
     assert abs(balance) < exact * abs(storage), balance
 
 
@@ -124,7 +153,7 @@ def test_a_nonlinear_storage_is_conserved_exactly(method):
 
     def bar(**storage):
         mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=20)
-        problem = dualmesh.Problem(mesh, method=method)
+        problem = dualmesh.engine.Problem(mesh, method=method)
         problem.add_variable(
             "u", initial_condition=lambda x, y, z, t: 1.0 + 0.8 * numpy.cos(numpy.pi * x)
         )
@@ -157,37 +186,34 @@ def test_a_nonlinear_storage_is_conserved_exactly(method):
 def test_an_insulated_body_of_revolution_heats_uniformly(method, element_type):
     """The cylinder 0 <= r <= 1, 0 <= z <= 1 in axisymmetric coordinates, insulated, at the
     temperature 1 and heated by the uniform source Q = 10 with rho c_p = 6.  It heats uniformly,
-    T = 1 + Q t / (rho c_p), and its heat sum_i rho c_p T_i M_i, with M_i the node measures of the
-    lumped storage, rises by Q V t, with V = int 2 pi r dr dz = pi its volume.  The storage is
-    lumped on these linear elements, and a uniform field conducts no heat, so node i heats at the
-    rate S_i / (rho c_p M_i), with S_i the integral of the source over the node.  The field stays
-    uniform only where M_i integrates 2 pi r as S_i does, which includes the nodes on the axis
-    r = 0."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 4, 4, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method=method, coordinates="axisymmetric")
-    problem.add_physics(
-        "heat_conduction",
-        thermal_conductivity=1.0,
-        density=2.0,
-        specific_heat=3.0,
-        heat_source=10.0,
-        initial_condition=1.0,
+    T = 1 + Q t / (rho c_p), and its heat, the integral of rho c_p T, rises by Q V t, with
+    V = int 2 pi r dr dz = pi its volume.  The storage is lumped on these linear elements, and a
+    uniform field conducts no heat, so node i heats at the rate S_i / (rho c_p M_i), with M_i
+    the node measure of the lumped storage and S_i the integral of the source over the node.
+    The field stays uniform only where M_i integrates 2 pi r as S_i does, which includes the
+    nodes on the axis r = 0."""
+    cylinder = rectangle((0, 1), (0, 1), (4, 4), element_type, "axisymmetric")
+    cylinder.method(method)
+    cylinder.physics("heat_conduction")
+    cylinder.properties(
+        thermal_conductivity="1 W/(m*K)",
+        density="2 kg/m^3",
+        specific_heat_capacity="3 J/(kg*K)",
+        volumetric_heat_source="10 W/m^3",
     )
-    problem.initialize()
-    measures = problem.node_measures()
-    start = 6.0 * numpy.sum(problem.values("temperature") * measures)
-    problem.solve_transient(
-        end_time=0.2,
-        time_step=0.05,
+    cylinder.initial_conditions(temperature="1 K")
+    cylinder.postprocessors("integral", integral="temperature")
+    cylinder.time(
+        end_time="0.2 s",
+        time_step="0.05 s",
         time_scheme="backward_Euler",
-        time_stepper="fixed",
-        report="none",
-        **to_round_off,
+        step_control={"by": "fixed"},
     )
-    temperature = problem.values("temperature")
-    assert temperature == pytest.approx(1.0 + 10.0 * 0.2 / 6.0, rel=1e-12)
-    heat = 6.0 * numpy.sum(temperature * measures)
-    assert abs(heat - start - 10.0 * numpy.pi * 0.2) < exact * heat
+    cylinder.solver(**to_round_off)
+    solution = cylinder.solve(report="none")
+    assert solution.field("temperature")[:, 0] == pytest.approx(1.0 + 10.0 * 0.2 / 6.0, rel=1e-12)
+    heat = 6.0 * solution.postprocessor("integral")
+    assert abs(heat[-1] - heat[0] - 10.0 * numpy.pi * 0.2) < exact * heat[-1]
 
 
 @pytest.mark.parametrize("method", methods)
@@ -201,12 +227,12 @@ def test_a_body_of_revolution_heated_through_its_base_heats_as_a_column(method):
     integral of 2 pi r over the node, so the rows hold the same temperature only where the lumped
     storage and the lumped inflow integrate 2 pi r, which includes the nodes on the axis."""
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 4, 4, element_type="Quad4")
-    problem = dualmesh.Problem(mesh, method=method, coordinates="axisymmetric")
+    problem = dualmesh.engine.Problem(mesh, method=method, coordinate_system="axisymmetric")
     problem.add_variable("temperature", initial_condition=lambda x, y, z, t: 1.0)
     problem.add_kernel("diffusion", variable="temperature", diffusivity=1.0)
     problem.add_kernel("time_derivative", variable="temperature", coefficient=6.0)
     problem.add_boundary_condition(
-        "Neumann", "bottom", variable="temperature", flux=5.0, quadrature="nodal"
+        "Neumann", "bottom", variable="temperature", inflow=5.0, quadrature="nodal"
     )
     problem.initialize()
     measures = problem.node_measures()
@@ -214,7 +240,7 @@ def test_a_body_of_revolution_heated_through_its_base_heats_as_a_column(method):
         end_time=0.2,
         time_step=0.05,
         time_scheme="backward_Euler",
-        time_stepper="fixed",
+        step_control={"by": "fixed"},
         report="none",
         **to_round_off,
     )
@@ -234,76 +260,77 @@ def test_a_body_of_revolution_heated_through_its_base_heats_as_a_column(method):
 @pytest.mark.parametrize("element_type", ["Quad4", "Tri3", "Quad9"])
 def test_plane_stress_equilibrium(method, element_type):
     """The reactions of the support balance the traction and the body force."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 2, 0, 1, 6, 4, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method=method)
-    solid = problem.add_physics(
-        "solid_mechanics",
-        formulation="plane_stress",
-        youngs_modulus=100.0,
-        poissons_ratio=0.3,
-        body_force=[0.5, -2.0],
+    plate = rectangle((0, 2), (0, 1), (6, 4), element_type)
+    plate.method(method)
+    plate.physics("solid_mechanics", formulation="plane_stress")
+    plate.properties(
+        Young_modulus="100 Pa", Poisson_ratio=0.3, body_force_density=["0.5 N/m^3", "-2 N/m^3"]
     )
-    solid.add_boundary_condition("fixed", boundary="left")
-    solid.add_boundary_condition("traction = [1, -3]", boundary="right")
-    problem.solve(report="none", **to_round_off)
-    assert abs(reaction(problem, "disp_x", ["left"]) + 1.0 * 1 + 0.5 * 2) < exact
-    assert abs(reaction(problem, "disp_y", ["left"]) - 3.0 * 1 - 2.0 * 2) < exact
+    plate.boundary_conditions("left", fixed=True)
+    plate.boundary_conditions("right", traction=["1 Pa", "-3 Pa"])
+    plate.postprocessors("support", flow="traction", boundary="left")
+    plate.solver(**to_round_off)
+    solution = plate.solve(report="none")
+    assert abs(solution.postprocessor("support_x")[-1] + 1.0 * 1 + 0.5 * 2) < exact
+    assert abs(solution.postprocessor("support_y")[-1] - 3.0 * 1 - 2.0 * 2) < exact
 
 
 @pytest.mark.parametrize("method", methods)
 def test_axisymmetric_equilibrium(method):
     """A thick cylinder under its weight and an inner pressure: the reaction of the support is the
     weight, and the pressure, which is radial, has no resultant along the axis."""
-    mesh = dualmesh.generate_rectangle_mesh(1, 2, 0, 1, 5, 4)
-    problem = dualmesh.Problem(mesh, method=method, coordinates="axisymmetric")
-    solid = problem.add_physics(
-        "solid_mechanics", youngs_modulus=100.0, poissons_ratio=0.3, body_force=[0.0, -1.0]
+    cylinder = rectangle((1, 2), (0, 1), (5, 4), coordinates="axisymmetric")
+    cylinder.method(method)
+    cylinder.physics("solid_mechanics")
+    cylinder.properties(
+        Young_modulus="100 Pa", Poisson_ratio=0.3, body_force_density=["0 N/m^3", "-1 N/m^3"]
     )
-    solid.add_boundary_condition("disp_z = 0", boundary="bottom")
-    solid.add_boundary_condition("pressure = 2", boundary="left")
-    problem.solve(report="none", **to_round_off)
+    cylinder.boundary_conditions("bottom", displacement_z="0 m")
+    cylinder.boundary_conditions("left", surface_pressure="2 Pa")
+    cylinder.postprocessors("support", flow="traction_z", boundary="bottom")
+    cylinder.solver(**to_round_off)
+    solution = cylinder.solve(report="none")
     weight = numpy.pi * (2**2 - 1**2) * 1.0
-    assert abs(reaction(problem, "disp_z", ["bottom"]) - weight) < exact * weight
+    assert abs(solution.postprocessor("support")[-1] - weight) < exact * weight
 
 
 @pytest.mark.parametrize("method", methods)
 @pytest.mark.parametrize("theory", ["Euler-Bernoulli", "Timoshenko"])
 def test_beam_equilibrium(method, theory):
     """A cantilever under the load 3 + x per unit length: the shear at the clamp is the load, 8."""
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=2.0, num_elements=8)
-    problem = dualmesh.Problem(mesh, method=method)
-    beam = problem.add_physics(
+    beam = dualmesh.Problem({"mesh": {"segment": {"length": "2 m", "cells": 8}}})
+    beam.method(method)
+    beam.physics(
         "solid_mechanics",
         formulation="beam",
         theory=theory,
-        youngs_modulus=100.0,
-        poissons_ratio=0.3,
-        cross_section={"width": 0.2, "height": 0.1},
-        transverse_load="3 + x",
+        cross_section={"width": "0.2 m", "height": "0.1 m"},
     )
-    beam.add_boundary_condition("fixed", boundary="left")
-    problem.solve(report="none", **to_round_off)
-    assert abs(beam.reaction_force("left")["z"] + 8.0) < exact * 8.0
+    beam.properties(Young_modulus="100 Pa", Poisson_ratio=0.3)
+    beam.loads(line_load="3 + [1 N/m^2]*x")
+    beam.boundary_conditions("left", fixed=True)
+    beam.postprocessors("clamp", flow="traction_z", boundary="left")
+    beam.solver(**to_round_off)
+    solution = beam.solve(report="none")
+    assert abs(solution.postprocessor("clamp")[-1] + 8.0) < exact * 8.0
 
 
 @pytest.mark.parametrize("method", methods)
 @pytest.mark.parametrize("theory", ["first_order", "classical"])
 def test_circular_plate_equilibrium(method, theory):
     """A clamped circular plate of radius 1 under the pressure 2: the edge carries 2 pi."""
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=8)
-    problem = dualmesh.Problem(mesh, method=method, coordinates="axisymmetric")
-    plate = problem.add_physics(
-        "solid_mechanics",
-        formulation="circular_plate",
-        theory=theory,
-        youngs_modulus=100.0,
-        poissons_ratio=0.3,
-        thickness=0.1,
-        transverse_load=2.0,
+    plate = dualmesh.Problem(
+        {"mesh": {"segment": {"length": "1 m", "cells": 8}, "coordinate_system": "axisymmetric"}}
     )
-    plate.add_boundary_condition("fixed", boundary="right")
-    problem.solve(report="none", **to_round_off)
-    assert abs(plate.reaction_force("right")["z"] + 2 * numpy.pi) < exact * 2 * numpy.pi
+    plate.method(method)
+    plate.physics("solid_mechanics", formulation="circular_plate", theory=theory, thickness="0.1 m")
+    plate.properties(Young_modulus="100 Pa", Poisson_ratio=0.3)
+    plate.loads(surface_load="2 N/m^2")
+    plate.boundary_conditions("right", fixed=True)
+    plate.postprocessors("edge", flow="traction_z", boundary="right")
+    plate.solver(**to_round_off)
+    solution = plate.solve(report="none")
+    assert abs(solution.postprocessor("edge")[-1] + 2 * numpy.pi) < exact * 2 * numpy.pi
 
 
 # ---- general form ---------------------------------------------------------------------------
@@ -311,24 +338,30 @@ def test_circular_plate_equilibrium(method, theory):
 
 @pytest.mark.parametrize("method", methods)
 def test_general_form(method):
-    """div(-c grad u - alpha u + gamma) + a u = f: the conservative fluxes leave only at the
-    prescribed boundary (the others hold zero total flux), so the reaction balances the source f
-    less the absorption a u."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 2, 0, 1, 8, 4)
-    problem = dualmesh.Problem(mesh, method=method)
-    PDE = problem.add_physics(
-        "general_form_PDE",
-        variables="u",
-        c="1 + x",
-        alpha=[1.0, 0.5],
-        gamma=[0.2, "x"],
-        a=2.0,
-        f="3 + y",
+    """div(-c grad u - alpha u + gamma) + a u = f, a model of the input: the conservative fluxes
+    leave only at the prescribed boundary (the others hold zero total flux), so the reaction
+    balances the source f less the absorption a u.  The unknown u is a length, so that the
+    flux takes the term x of gamma."""
+    plate = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "1 m"], "cells": [8, 4]}}})
+    plate.method(method)
+    plate.models(
+        "general_form",
+        unknown={"u": {"unit": "m"}},
+        flux="-(1 + x)*grad(u) - [1, 0.5]*u + [0.2, x]",
+        source="3 + [1 1/m]*y - 2*u",
+        flux_name="u_flux",
     )
-    PDE.add_boundary_condition("u = 0", boundary="left")
-    problem.solve(report="none", **to_round_off)
+    plate.boundary_conditions("left", u="0 m")
+    plate.postprocessors("out_left", flow="u_flux", boundary="left")
+    plate.postprocessors("integral", integral="u")
+    plate.solver(**to_round_off)
+    solution = plate.solve(report="none")
     source = 3.0 * 2 + 0.5 * 2
-    balance = reaction(problem, "u", ["left"]) + source - 2.0 * problem.integrate("u")
+    balance = (
+        -solution.postprocessor("out_left")[-1]
+        + source
+        - 2.0 * solution.postprocessor("integral")[-1]
+    )
     assert abs(balance) < exact * source, balance
 
 
@@ -339,26 +372,30 @@ def test_general_form(method):
 def test_thermal_expansion(method):
     """A heated bar held at both ends: the two supports push with equal and opposite forces, and
     they take away the heat of the source."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 2, 0, 1, 6, 3)
-    problem = dualmesh.Problem(mesh, method=method)
-    solid = problem.add_physics(
-        "solid_mechanics", formulation="plane_stress", youngs_modulus=100.0, poissons_ratio=0.3
+    bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "1 m"], "cells": [6, 3]}}})
+    bar.method(method)
+    bar.physics("solid_mechanics", formulation="plane_stress")
+    bar.physics("heat_conduction")
+    bar.properties(
+        Young_modulus="100 Pa",
+        Poisson_ratio=0.3,
+        thermal_conductivity="1 W/(m*K)",
+        volumetric_heat_source="5 W/m^3",
+        linear_expansion_coefficient="1e-3 1/K",
+        stress_free_temperature="0 K",
     )
-    heat = problem.add_physics("heat_conduction", thermal_conductivity=1.0, heat_source=5.0)
-    problem.add_coupling(
-        "thermal_expansion",
-        solid_mechanics=solid,
-        heat_conduction=heat,
-        linear_expansion_coefficient=1e-3,
-        stress_free_temperature=0.0,
-    )
-    solid.add_boundary_condition("fixed", boundary=["left", "right"])
-    heat.add_boundary_condition("temperature = 0", boundary=["left", "right"])
-    problem.solve(report="none", **to_round_off)
-    left = reaction(problem, "disp_x", ["left"])
+    for side in ("left", "right"):
+        bar.boundary_conditions(side, fixed=True, temperature="0 K")
+        bar.postprocessors(f"support_{side}", flow="traction_x", boundary=side)
+        bar.postprocessors(f"heat_out_{side}", flow="heat_flux", boundary=side)
+    bar.solver(**to_round_off)
+    solution = bar.solve(report="none")
+    left = solution.postprocessor("support_left")[-1]
+    right = solution.postprocessor("support_right")[-1]
+    heat_out = sum(solution.postprocessor(f"heat_out_{side}")[-1] for side in ("left", "right"))
     assert abs(left) > 1e-3
-    assert abs(reaction(problem, "disp_x", ["left", "right"])) < exact * abs(left)
-    assert abs(reaction(problem, "temperature", ["left", "right"]) + 5.0 * 2) < exact * 10
+    assert abs(left + right) < exact * abs(left)
+    assert abs(-heat_out + 5.0 * 2) < exact * 10
 
 
 # ---- fluid dynamics -------------------------------------------------------------------------
@@ -369,14 +406,14 @@ def channel(method, element_type="Quad4", formulation="equal_order", density=10.
     momentum that enters differs from the momentum that leaves.  The outlet is traction-free, or
     has its pressure prescribed."""
     mesh = dualmesh.generate_rectangle_mesh(0, 3, 0, 1, 12, 4, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     flow = problem.add_physics(
         "fluid_dynamics",
         density=density,
         dynamic_viscosity=1.0,
         formulation=formulation,
         viscous_form="laplacian",
-        body_force=[0.3, 0.1],
+        body_force_density=[0.3, 0.1],
     )
     flow.add_boundary_condition(
         ["velocity_x = 6*y*(1 - y)*(1 + y)/1.5", "velocity_y = 0"], boundary="left"
@@ -388,15 +425,46 @@ def channel(method, element_type="Quad4", formulation="equal_order", density=10.
     return problem
 
 
+def channel_input(method, outlet="free"):
+    """A channel 3 x 1 of 12 x 4 cells with a skewed inflow and a body force, as an input, solved:
+    the flow of the mass equation through each boundary and the inflow of the inlet profile.
+    The outlet is traction-free, or has its pressure prescribed."""
+    flow = rectangle((0, 3), (0, 1), (12, 4))
+    flow.method(method)
+    flow.physics("fluid_dynamics", formulation="equal_order", viscous_form="laplacian")
+    flow.properties(
+        density="10 kg/m^3",
+        dynamic_viscosity="1 Pa*s",
+        body_force_density=["0.3 N/m^3", "0.1 N/m^3"],
+    )
+    flow.boundary_conditions(
+        "left",
+        velocity_x="[6 m/s]*(y/[1 m])*(1 - y/[1 m])*(1 + y/[1 m])/1.5",
+        velocity_y="0 m/s",
+    )
+    for side in ("top", "bottom"):
+        flow.boundary_conditions(side, velocity_x="0 m/s", velocity_y="0 m/s")
+    if outlet == "pressure":
+        flow.boundary_conditions("right", pressure="0 Pa")
+    for side in ("left", "right", "bottom", "top"):
+        flow.postprocessors(f"volume_{side}", flow="velocity", boundary=side)
+    flow.postprocessors("inflow", integral="velocity_x", boundary="left")
+    flow.solver(**to_round_off)
+    return flow.solve(report="none")
+
+
 @pytest.mark.parametrize("method", methods)
 @pytest.mark.parametrize("outlet", ["free", "pressure"])
 def test_mass(method, outlet):
     """What flows in flows out: the flows of the mass equation through the boundaries sum to zero,
     and the inflow is that of the inlet profile.  Where the outlet pressure is prescribed, the
     mass equations of its nodes are replaced, and the flow there is their reaction."""
-    problem = channel(method, outlet=outlet)
-    inflow = problem.boundary_integral("velocity_x", "left")
-    flows = {side: problem.boundary_flux("pressure", side) for side in problem.mesh.sideset_names()}
+    solution = channel_input(method, outlet)
+    inflow = solution.postprocessor("inflow")[-1]
+    flows = {
+        side: solution.postprocessor(f"volume_{side}")[-1]
+        for side in ("left", "right", "bottom", "top")
+    }
     assert abs(flows["left"] + inflow) < exact * inflow, flows
     assert abs(sum(flows.values())) < exact * inflow, flows
 
@@ -419,60 +487,58 @@ def test_momentum(method, element_type, outlet, density):
 
 
 def cavity(method, n=8):
-    """A closed cavity with a smooth lid."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, n, n)
-    problem = dualmesh.Problem(mesh, method=method)
-    flow = problem.add_physics(
-        "fluid_dynamics", density=100.0, dynamic_viscosity=1.0, formulation="equal_order"
+    """A closed cavity with a smooth lid, as an input: the force of the fluid on all the walls
+    and on the lid, by component."""
+    flow = rectangle((0, 1), (0, 1), (n, n))
+    flow.method(method)
+    flow.physics("fluid_dynamics", formulation="equal_order")
+    flow.properties(density="100 kg/m^3", dynamic_viscosity="1 Pa*s")
+    flow.boundary_conditions(
+        "top", velocity_x="[16 m/s]*(x/[1 m])^2*(1 - x/[1 m])^2", velocity_y="0 m/s"
     )
-    flow.add_boundary_condition(
-        ["velocity_x = 16*x*x*(1 - x)*(1 - x)", "velocity_y = 0"], boundary="top"
-    )
-    flow.add_boundary_condition(
-        ["velocity_x = 0", "velocity_y = 0"], boundary=["left", "right", "bottom"]
-    )
-    return problem
+    for side in ("left", "right", "bottom"):
+        flow.boundary_conditions(side, velocity_x="0 m/s", velocity_y="0 m/s")
+    flow.postprocessors("walls", flow="traction", boundary=["left", "right", "bottom", "top"])
+    flow.postprocessors("lid", flow="traction_x", boundary="top")
+    return flow
 
 
 @pytest.mark.parametrize("method", methods)
 def test_momentum_of_a_closed_flow(method):
     """The forces of the walls on a steady enclosed flow sum to zero: the lid drags the fluid one
     way and the other walls hold it back."""
-    problem = cavity(method)
-    problem.solve(report="none", **to_round_off)
-    walls = ["left", "right", "bottom", "top"]
-    lid = reaction(problem, "velocity_x", ["top"])
-    for velocity in ("velocity_x", "velocity_y"):
-        assert abs(reaction(problem, velocity, walls)) < exact * abs(lid), velocity
+    flow = cavity(method)
+    flow.solver(**to_round_off)
+    solution = flow.solve(report="none")
+    lid = solution.postprocessor("lid")[-1]
+    for component in ("walls_x", "walls_y"):
+        assert abs(solution.postprocessor(component)[-1]) < exact * abs(lid), component
 
 
 @pytest.mark.parametrize("method", methods)
 def test_the_walls_of_a_driven_channel_carry_its_body_force(method):
     """A body force f drives the flow through a channel of 8 by 6 triangles, periodic in x, from
-    rest to its steady state at t = 4: the walls then carry the whole force, so the force on them,
-    minus the sum of the reactions, is f times the area of the channel.  The transient solve of
-    the flow is the monolithic one, whose steady state does not depend on the step (that of the
-    projection does above a step, test_projection.py)."""
-    mesh = dualmesh.generate_rectangle_mesh(0.0, 2.0, 0.0, 1.0, 8, 6, element_type="Tri3")
-    problem = dualmesh.Problem(mesh, method=method, distributed=False)
-    problem.add_physics(
-        "fluid_dynamics",
-        density=1.0,
-        dynamic_viscosity=1.0,
-        formulation="equal_order",
-        body_force=[3.0, 0.0],
+    rest to its steady state at t = 4: the walls then carry the whole force, so the force of the
+    fluid on them is f times the area of the channel.  The transient solve of the flow is the
+    monolithic one, whose steady state does not depend on the step (that of the projection does
+    above a step, test_projection.py)."""
+    flow = rectangle((0, 2), (0, 1), (8, 6), "Tri3")
+    flow.method(method)
+    flow.physics("fluid_dynamics", formulation="equal_order")
+    flow.properties(
+        density="1 kg/m^3",
+        dynamic_viscosity="1 Pa*s",
+        body_force_density=["3 N/m^3", "0 N/m^3"],
     )
-    problem.add_boundary_condition("periodic", primary="left", secondary="right")
-    for name in ("velocity_x", "velocity_y"):
-        problem.add_boundary_condition("Dirichlet", ["bottom", "top"], variable=name, value=0.0)
-    problem.solve_transient(end_time=4.0, time_step=0.05, report="none")
-    force = problem.boundary_flux("velocity_x", "bottom") + problem.boundary_flux(
-        "velocity_x", "top"
-    )
-    assert force == pytest.approx(3.0 * 2.0 * 1.0, rel=1e-6)
-    assert -problem.boundary_flux("velocity_y", "bottom") - problem.boundary_flux(
-        "velocity_y", "top"
-    ) == pytest.approx(0.0, abs=1e-8)
+    flow.interfaces("ends", periodic={}, primary="left", secondary="right")
+    for side in ("bottom", "top"):
+        flow.boundary_conditions(side, velocity_x="0 m/s", velocity_y="0 m/s")
+    flow.initial_conditions(velocity=["0 m/s", "0 m/s"])
+    flow.postprocessors("walls", flow="traction", boundary=["bottom", "top"])
+    flow.time(end_time="4 s", time_step="0.05 s")
+    solution = flow.solve(report="none")
+    assert solution.postprocessor("walls_x")[-1] == pytest.approx(3.0 * 2.0 * 1.0, rel=1e-6)
+    assert -solution.postprocessor("walls_y")[-1] == pytest.approx(0.0, abs=1e-8)
 
 
 @pytest.mark.parametrize("method", methods)
@@ -481,31 +547,25 @@ def test_momentum_of_a_flow_started_from_rest(method, time_scheme):
     """Over a step the forces of the walls change the momentum of the fluid, rho int dv/dt.  The
     second step is checked: its old time carries the velocity that the mass equation of the
     first step conserved."""
-    problem = cavity(method)
+    flow = cavity(method)
     dt = 0.01
-    problem.solve_transient(
-        end_time=dt,
-        time_step=dt,
+    flow.initial_conditions(velocity=["0 m/s", "0 m/s"])
+    flow.postprocessors("momentum_x", integral="velocity_x")
+    flow.postprocessors("momentum_y", integral="velocity_y")
+    flow.time(
+        end_time=f"{2 * dt} s",
+        time_step=f"{dt} s",
         time_scheme=time_scheme,
-        time_stepper="fixed",
-        report="none",
-        **to_round_off,
+        step_control={"by": "fixed"},
     )
-    start = {v: problem.integrate(v) for v in ("velocity_x", "velocity_y")}
-    problem.solve_transient(
-        start_time=dt,
-        end_time=2 * dt,
-        time_step=dt,
-        time_scheme=time_scheme,
-        time_stepper="fixed",
-        report="none",
-    )
-    walls = ["left", "right", "bottom", "top"]
-    lid = abs(reaction(problem, "velocity_x", ["top"]))
-    for velocity in ("velocity_x", "velocity_y"):
-        storage = 100.0 * (problem.integrate(velocity) - start[velocity]) / dt
-        balance = reaction(problem, velocity, walls) - storage
-        assert abs(balance) < exact * lid, (velocity, balance)
+    flow.solver(**to_round_off)
+    solution = flow.solve(report="none")
+    lid = abs(solution.postprocessor("lid")[-1])
+    for component in ("x", "y"):
+        integral = solution.postprocessor(f"momentum_{component}")
+        storage = 100.0 * (integral[-1] - integral[-2]) / dt
+        balance = -solution.postprocessor(f"walls_{component}")[-1] - storage
+        assert abs(balance) < exact * lid, (component, balance)
 
 
 # ---- heat carried by a flow -----------------------------------------------------------------
@@ -519,34 +579,30 @@ def test_heat_in_a_closed_cavity(method, scheme):
     """Natural convection in a square heated on the left and cooled at the top, which has no
     symmetry that would make the balance close by itself: the heat that enters equals the heat
     that leaves."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 8, 8)
-    problem = dualmesh.Problem(mesh, method=method)
-    flow = problem.add_physics(
-        "fluid_dynamics", dynamic_viscosity=0.71, density=1.0, formulation="equal_order"
+    cavity = rectangle((0, 1), (0, 1), (8, 8))
+    cavity.method(method)
+    cavity.physics("fluid_dynamics", formulation="equal_order")
+    cavity.physics("heat_conduction", **({} if scheme is None else {"advection_scheme": scheme}))
+    cavity.properties(
+        dynamic_viscosity="0.71 Pa*s",
+        density="1 kg/m^3",
+        thermal_conductivity="1 W/(m*K)",
+        specific_heat_capacity="1 J/(kg*K)",
+        volumetric_expansion_coefficient=f"{1e4 * 0.71} 1/K",
+        reference_temperature="0 K",
     )
-    heat = problem.add_physics(
-        "heat_conduction",
-        thermal_conductivity=1.0,
-        density=1.0,
-        specific_heat=1.0,
-        advection_scheme=scheme,
-        initial_condition=0.0,
-    )
-    problem.add_coupling(
-        "nonisothermal_flow",
-        heat_conduction=heat,
-        fluid_dynamics=flow,
-        gravity=[0.0, -1.0],
-        volumetric_expansion_coefficient=1e4 * 0.71,
-    )
-    flow.add_boundary_condition(
-        ["velocity_x = 0", "velocity_y = 0"], boundary=["left", "right", "bottom", "top"]
-    )
-    heat.add_boundary_condition("temperature = 1", boundary="left")
-    heat.add_boundary_condition("temperature = 0", boundary="top")
-    problem.solve(report="none", **to_round_off)
-    hot = reaction(problem, "temperature", ["left"])
-    assert abs(reaction(problem, "temperature", ["left", "top"])) < exact * hot
+    cavity.gravity(["0 m/s^2", "-1 m/s^2"])
+    for side in ("left", "right", "bottom", "top"):
+        cavity.boundary_conditions(side, velocity_x="0 m/s", velocity_y="0 m/s")
+    cavity.boundary_conditions("left", temperature="1 K")
+    cavity.boundary_conditions("top", temperature="0 K")
+    cavity.initial_conditions(temperature="0 K")
+    cavity.postprocessors("heat_out_left", flow="heat_flux", boundary="left")
+    cavity.postprocessors("heat_out", flow="heat_flux", boundary=["left", "top"])
+    cavity.solver(**to_round_off)
+    solution = cavity.solve(report="none")
+    hot = -solution.postprocessor("heat_out_left")[-1]
+    assert abs(solution.postprocessor("heat_out")[-1]) < exact * hot
 
 
 @pytest.mark.parametrize("method, scheme", schemes)
@@ -555,7 +611,7 @@ def test_heat_carried_out_of_a_channel(method, scheme, outlet):
     """A channel heated from below: the heat that the wall gives and the inlet conducts equals the
     heat that the flow carries out with the discrete mass flux."""
     mesh = dualmesh.generate_rectangle_mesh(0, 3, 0, 1, 12, 4)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     flow = problem.add_physics(
         "fluid_dynamics",
         density=10.0,
@@ -567,7 +623,7 @@ def test_heat_carried_out_of_a_channel(method, scheme, outlet):
         "heat_conduction",
         thermal_conductivity=0.05,
         density=10.0,
-        specific_heat=1.0,
+        specific_heat_capacity=1.0,
         advection_scheme=scheme,
     )
     problem.add_coupling("nonisothermal_flow", heat_conduction=heat, fluid_dynamics=flow)
@@ -578,7 +634,7 @@ def test_heat_carried_out_of_a_channel(method, scheme, outlet):
     if outlet == "pressure":
         problem.add_boundary_condition("Dirichlet", "right", variable="pressure", value=0.0)
     heat.add_boundary_condition("temperature = 0", boundary="left")
-    heat.add_boundary_condition("temperature = 1 + x", boundary="bottom")
+    heat.add_boundary_condition("temperature = 1 + [1 K/m]*x", boundary="bottom")
     problem.solve(report="none", **to_round_off)
     carried = advective_outflow(problem, "advection_2", "temperature", 10.0)
     balance = reaction(problem, "temperature", ["left", "bottom"]) - carried
@@ -588,8 +644,8 @@ def test_heat_carried_out_of_a_channel(method, scheme, outlet):
 @pytest.mark.parametrize(
     "heat_capacity, message",
     [
-        ({"density": 1.0, "specific_heat": 4182.0}, "the density 1.0"),
-        ({}, "needs its density and specific_heat"),
+        ({"density": 1.0, "specific_heat_capacity": 4182.0}, "the density 1.0"),
+        ({}, "needs its density and specific_heat_capacity"),
     ],
 )
 def test_a_flow_that_carries_another_heat_capacity_than_it_stores_is_refused(
@@ -599,7 +655,7 @@ def test_a_flow_that_carries_another_heat_capacity_than_it_stores_is_refused(
     specific heat: a heat_conduction physics of another density than the flow, or without a
     specific heat, is refused."""
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2)
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     flow = problem.add_physics("fluid_dynamics", density=1000.0, dynamic_viscosity=1e-3)
     heat = problem.add_physics("heat_conduction", thermal_conductivity=0.6, **heat_capacity)
     problem.add_coupling("nonisothermal_flow", heat_conduction=heat, fluid_dynamics=flow)

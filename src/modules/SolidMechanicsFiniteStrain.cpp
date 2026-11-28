@@ -95,78 +95,63 @@ public:
   {
     InputParameters p = SmallStrainStress::validParams();
     p.setClassDescription(
-        "Stress of an isotropic material at finite strain, for equations written on the "
-        "undeformed mesh (the total Lagrangian form). The deformation gradient F_d = I + grad u "
-        "is taken with respect to the undeformed coordinates. The equilibrium equation needs the "
-        "first Piola-Kirchhoff stress P = J sigma F_d^-T, with J = det(F_d) and sigma the Cauchy "
-        "stress, declared as 'first_piola_kirchhoff_stress' (nine components, row by row), which "
-        "stress_divergence reads with stress_property = first_piola_kirchhoff_stress. 'stress' "
-        "is sigma. stress_update = rotated_small_strain applies the small-strain law of "
+        "Stress of an isotropic material at finite strain, for equations written on the undeformed "
+        "mesh (the total Lagrangian form). The deformation gradient F_d = I + grad u is taken with "
+        "respect to the undeformed coordinates. The equilibrium equation needs the first "
+        "Piola-Kirchhoff stress P = J sigma F_d^-T, with J = det(F_d) and sigma the Cauchy stress, "
+        "declared as 'first_Piola_Kirchhoff_stress' (nine components, row by row), which "
+        "stress_divergence reads with stress_property = first_Piola_Kirchhoff_stress. 'stress' is "
+        "sigma. Without a strain_energy, the object applies the small-strain law of "
         "small_strain_stress, with its eigenstrains, creep and plasticity, to strain increments "
         "measured in a frame that rotates with the material (the midpoint rule of Hughes and "
         "Winget), so that rigid rotations produce no stress. This update suits materials whose "
         "elastic strains stay small while their total strains are large, such as metals and "
-        "ceramics. The other stress updates are hyperelastic: P derives from a strain energy psi "
+        "ceramics. A strain_energy makes the law hyperelastic: P derives from a strain energy psi "
         "per unit volume of the stress-free state (J/m^3), a function of the invariants I_C = "
         "tr(C_e) and trace_C_squared = tr(C_e^2) of C_e = F_e^T F_e and of J_e = det(F_e), with "
         "F_e the elastic part of F_d = F_e F_eig left after the eigenstrains, F_eig = diag(1 + "
         "eps_eig). Then P_e = 2 psi_1 F_e + 4 psi_2 F_e C_e + psi_J J_e F_e^-T, with psi_1, psi_2 "
         "and psi_J the derivatives of psi by I_C, trace_C_squared and J_e, and P = det(F_eig) P_e "
-        "F_eig^-T. neo-Hookean is the compressible neo-Hookean law psi = G/2 (I_C - 3) - G ln(J_e) "
-        "+ lambda/2 ln(J_e)^2, with G the shear modulus and lambda the first Lame parameter (Pa). "
-        "Saint_Venant_Kirchhoff is psi = lambda/2 tr(E_e)^2 + G tr(E_e^2), with E_e = (C_e - I)/2. "
-        "strain_energy takes psi as an expression, whose first and second derivatives the code "
-        "takes by forward automatic differentiation, so the Jacobian is exact. In plane stress the "
-        "stretch of the thickness F_33 is the root of P_33 = 0, which the code finds at each point "
-        "by Newton's method from the last state, and whose derivatives by the unknowns follow "
-        "from the implicit function theorem. 'volumetric_strain' is J - 1, the change of volume "
-        "per unit volume, and 'strain' is the Green-Lagrange strain. Also declares "
-        "'deformation_gradient' (nine components), 'green_lagrange_strain' (Voigt order, "
-        "engineering shears) and 'first_piola_kirchhoff_stress_term_size', the size of the terms "
-        "whose sum is each component of P, which sets the round-off floor of Newton's test. "
-        "Available in plane_strain, axisymmetric, axisymmetric_1d and "
-        "three_dimensional, and in plane_stress with a hyperelastic stress update, without "
-        "viscoelasticity or phase-field fracture.");
-    p.addOptional("stress_update",
-                  ParameterKind::String,
-                  std::string("rotated_small_strain"),
-                  "The finite-strain law: rotated_small_strain, or the hyperelastic neo-Hookean, "
-                  "Saint_Venant_Kirchhoff or strain_energy. A hyperelastic law takes no creep or "
-                  "plasticity. Default rotated_small_strain, because it carries every law of "
-                  "small_strain_stress, creep and plasticity included, to finite rotation and "
-                  "strain.");
+        "F_eig^-T. The strain_energy neo-Hookean is the compressible neo-Hookean law psi = G/2 "
+        "(I_C - 3) - G ln(J_e) + lambda/2 ln(J_e)^2, with G the shear modulus and lambda the first "
+        "Lame parameter (Pa). Saint_Venant_Kirchhoff is psi = lambda/2 tr(E_e)^2 + G tr(E_e^2), "
+        "with E_e = (C_e - I)/2. A strain_energy may also be psi as an expression, whose first and "
+        "second derivatives the code takes by forward automatic differentiation, so the Jacobian "
+        "is exact. In plane stress the stretch of the thickness F_33 is the root of P_33 = 0, "
+        "which the code finds at each point by Newton's method from the last state, and whose "
+        "derivatives by the unknowns follow from the implicit function theorem. "
+        "'volumetric_strain' is J - 1, the change of volume per unit volume, and 'strain' is the "
+        "Green-Lagrange strain. Also declares 'deformation_gradient' (nine components), "
+        "'Green_Lagrange_strain' (Voigt order, engineering shears) and "
+        "'first_Piola_Kirchhoff_stress_term_size', the size of the terms whose sum is each "
+        "component of P, which sets the round-off floor of Newton's test. Available in "
+        "plane_strain, axisymmetric, axisymmetric_1d and three_dimensional, and in plane_stress "
+        "with a strain_energy, without viscoelasticity or phase-field fracture.");
     p.addOptional("strain_energy",
                   ParameterKind::String,
                   std::string(""),
-                  "The strain energy psi (J/m^3) of stress_update = strain_energy, as an "
-                  "expression of I_C, trace_C_squared, J (that is J_e), shear_modulus and "
-                  "first_Lame_parameter (Pa), the last two from youngs_modulus and "
-                  "poissons_ratio. For example, the neo-Hookean energy is "
+                  "The hyperelastic law: neo-Hookean, Saint_Venant_Kirchhoff, or the strain "
+                  "energy psi (J/m^3) as an expression of I_C, trace_C_squared, J (that is J_e), "
+                  "shear_modulus and first_Lame_parameter (Pa), the last two from Young_modulus "
+                  "and Poisson_ratio. For example, the neo-Hookean energy is "
                   "'shear_modulus/2*(I_C - 3) - shear_modulus*log(J) + "
-                  "first_Lame_parameter/2*log(J)^2'. Default: none, for the other stress updates.");
+                  "first_Lame_parameter/2*log(J)^2'. A hyperelastic law takes no creep or "
+                  "plasticity. Default: none, the rotated small strain, because it carries every "
+                  "law of small_strain_stress, creep and plasticity included, to finite rotation "
+                  "and strain.");
     return p;
   }
   explicit FiniteStrainStress(const InputParameters & p) : SmallStrainStress(p)
   {
-    const auto u = p.getString("stress_update");
-    if (u == "rotated_small_strain")
-      _law = Law::RotatedSmallStrain;
-    else if (u == "neo-Hookean")
-      _law = Law::NeoHookean;
-    else if (u == "Saint_Venant_Kirchhoff")
-      _law = Law::SaintVenantKirchhoff;
-    else if (u == "strain_energy")
-      _law = Law::StrainEnergy;
-    else
-      throw InputError("'" + name() +
-                       "': stress_update must be rotated_small_strain, neo-Hookean, "
-                       "Saint_Venant_Kirchhoff or strain_energy, not '" +
-                       u + "'.");
     const std::string energy = p.getString("strain_energy");
-    if ((_law == Law::StrainEnergy) == energy.empty())
-      throw InputError("'" + name() +
-                       "': stress_update = strain_energy takes the expression 'strain_energy', "
-                       "and the other stress updates take none.");
+    if (energy.empty())
+      _law = Law::RotatedSmallStrain;
+    else if (energy == "neo-Hookean")
+      _law = Law::NeoHookean;
+    else if (energy == "Saint_Venant_Kirchhoff")
+      _law = Law::SaintVenantKirchhoff;
+    else
+      _law = Law::StrainEnergy;
     if (_law == Law::StrainEnergy)
       _energy = std::make_shared<ParsedExpression>(
           energy,
@@ -178,8 +163,7 @@ public:
       throw InputError("'" + name() +
                        "': finite strain is available in plane_strain, axisymmetric, "
                        "axisymmetric_1d and three_dimensional problems, and in plane_stress with "
-                       "a hyperelastic stress_update (neo-Hookean, Saint_Venant_Kirchhoff or "
-                       "strain_energy).");
+                       "a strain_energy (neo-Hookean, Saint_Venant_Kirchhoff or an expression).");
     if (!_viscous.empty())
       throw InputError("'" + name() + "': viscoelasticity at finite strain is not available.");
     if (_cracking)
@@ -189,13 +173,9 @@ public:
       throw InputError("'" + name() +
                        "': an anisotropic stiffness is available at small strain only.");
     if (hyperelastic && _plastic)
-      throw InputError("'" + name() +
-                       "': plasticity is available with stress_update = rotated_small_strain "
-                       "only.");
+      throw InputError("'" + name() + "': plasticity is available without a strain_energy only.");
     if (hyperelastic && creeps())
-      throw InputError("'" + name() +
-                       "': creep is available with stress_update = "
-                       "rotated_small_strain only.");
+      throw InputError("'" + name() + "': creep is available without a strain_energy only.");
   }
   /// The history of a point: the rotated elastic strain, F - I and the eigenstrain of the last
   /// committed state, then the history of creep and plasticity (kInelastic), which holds the
@@ -209,9 +189,9 @@ public:
   void declareProperties(PropertyRegistry & r) override
   {
     SmallStrainStress::declareProperties(r);
-    _pk1 = r.declare("first_piola_kirchhoff_stress", 9);
-    _pk1_size = r.declare("first_piola_kirchhoff_stress_term_size", 9);
-    _green = r.declare("green_lagrange_strain", 6);
+    _pk1 = r.declare("first_Piola_Kirchhoff_stress", 9);
+    _pk1_size = r.declare("first_Piola_Kirchhoff_stress_term_size", 9);
+    _green = r.declare("Green_Lagrange_strain", 6);
   }
 
   void computeProperties(QpContext & ctx) const override
@@ -375,7 +355,7 @@ private:
     return multiply3(multiply3(Q, t), transpose3(Q));
   }
 
-  /// The response of rotated_small_strain: the small-strain law, with creep and plasticity, on
+  /// The response of the rotated small strain: the small-strain law, with creep and plasticity, on
   /// the strain increment of the midpoint configuration and the elastic strain and back stresses
   /// of the last state, rotated by the rotation increment.  P = J sigma F^-T.
   void rotatedSmallStrainResponse(QpContext & ctx,

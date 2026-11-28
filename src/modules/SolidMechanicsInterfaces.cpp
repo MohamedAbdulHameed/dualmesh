@@ -26,6 +26,17 @@ namespace dualmesh::solid_mechanics
 namespace
 {
 
+/// Whether the parameter 'kinematics' of the object @p owner is finite (true) or small (false).
+bool
+finiteKinematics(const InputParameters & p, const std::string & owner)
+{
+  const std::string kinematics = p.getString("kinematics");
+  if (kinematics != "small" && kinematics != "finite")
+    throw InputError("'" + owner + "': unknown kinematics '" + kinematics +
+                     "'. Use small or finite.");
+  return kinematics == "finite";
+}
+
 /// The sides of the surfaces 'names', each as its two nodes, for the mortar constraints. With
 /// 'orient', the nodes of a side are ordered so that (t_y, -t_x) is its outward normal. With
 /// 'sides', the sides themselves, in the same order.
@@ -77,16 +88,19 @@ public:
   {
     InputParameters p = IntegratedBC::validParams();
     p.setClassDescription(
-        "Mortar contact between two surfaces of a two-dimensional problem, plane or "
-        "axisymmetric, with linear elements on both surfaces. 'variable' is the contact pressure "
-        "p_c (Pa), a Lagrange multiplier on the nodes of the secondary surface 'boundary', and "
-        "'primary_boundary' is the other surface. At each secondary node the weighted gap g (m) "
-        "and the pressure satisfy g >= 0, p_c >= 0 and p_c g = 0, which Newton's method solves "
-        "with an active set. So the surfaces do not penetrate in the weighted sense of the "
-        "mortar method, and no penalty is needed. With a friction_coefficient, 'tangential_traction' "
-        "adds Coulomb friction. The pressure acts on both surfaces with opposite signs, so the "
-        "contact forces balance.");
-    p.addRequired("primary_boundary", ParameterKind::String, "The primary surface.");
+        "Mortar contact between two surfaces of a two-dimensional problem, plane or axisymmetric, "
+        "with linear elements on both surfaces. 'variable' is the contact pressure p_c (Pa), a "
+        "Lagrange multiplier on the nodes of the secondary surface 'secondary', and 'primary' is "
+        "the other surface. At each secondary node the weighted gap g (m) and the pressure satisfy "
+        "g >= 0, p_c >= 0 and p_c g = 0, which Newton's method solves with an active set. So the "
+        "surfaces do not penetrate in the weighted sense of the mortar method, and no penalty is "
+        "needed. With a friction_coefficient, 'tangential_traction' adds Coulomb friction. The "
+        "pressure acts on both surfaces with opposite signs, so the contact forces balance.");
+    p.remove("boundary");
+    p.addRequired("primary", ParameterKind::String, "The primary surface.");
+    p.addRequired("secondary",
+                  ParameterKind::StringList,
+                  "The secondary surface, whose nodes carry the contact pressure.");
     addDisplacementsParam(p, "The displacements of both bodies.");
     p.addOptional("tangential_traction",
                   ParameterKind::String,
@@ -111,19 +125,21 @@ public:
                   "The out-of-plane thickness (m) of a plane problem, as stress_divergence takes "
                   "it. Default 1, the default of stress_divergence.");
     p.setRange("thickness", ParameterRange::Positive);
-    p.addOptional("large_deformation",
-                  ParameterKind::Boolean,
-                  false,
-                  "Measure and orient the contact on the deformed surfaces, for bodies at finite "
-                  "strain. Default false: the measure and the normal of the undeformed surface, "
-                  "as a small-strain solid measures its forces, with the points projected at "
-                  "their current positions, so that the surfaces may slide.");
+    p.addOptional("kinematics",
+                  ParameterKind::String,
+                  std::string("small"),
+                  "The kinematics of the bodies: small or finite. Finite measures and orients the "
+                  "contact on the deformed surfaces, for bodies at finite strain. Default small: "
+                  "the measure and the normal of the undeformed surface, as a small-strain solid "
+                  "measures its forces, with the points projected at their current positions, so "
+                  "that the surfaces may slide.");
     return p;
   }
   explicit MortarContact(const InputParameters & p)
       : IntegratedBC(p), _mu(p.getReal("friction_coefficient")), _c(p.getReal("stiffness_scale")),
-        _thickness(p.getReal("thickness")), _large(p.getBool("large_deformation"))
+        _thickness(p.getReal("thickness")), _large(finiteKinematics(p, name()))
   {
+    _boundaries = p.getStringList("secondary");
     if (_mu > 0.0 && p.getString("tangential_traction").empty())
       throw InputError("'" + name() + "': friction needs the variable 'tangential_traction'.");
   }
@@ -132,7 +148,7 @@ public:
   std::vector<std::string> constraintBoundaries() const override
   {
     std::vector<std::string> names = _boundaries;
-    names.push_back(_params.getString("primary_boundary"));
+    names.push_back(_params.getString("primary"));
     return names;
   }
 
@@ -146,13 +162,13 @@ public:
                        "only.");
     _coord = problem.coordinateSystem();
     _disp.clear();
-    for (const auto & d : _params.getStringList("displacements"))
+    for (const auto & d : _params.getStringList("displacement"))
       _disp.push_back(problem.variableIndex(d));
     _tau = _params.getString("tangential_traction").empty()
                ? -1
                : problem.variableIndex(_params.getString("tangential_traction"));
     _secondary = mortarEdges(mesh, _boundaries, true, name());
-    _primary = mortarEdges(mesh, {_params.getString("primary_boundary")}, false, name());
+    _primary = mortarEdges(mesh, {_params.getString("primary")}, false, name());
     std::set<Index> on;
     for (const auto & e : _secondary)
       on.insert(e.begin(), e.end());
@@ -598,9 +614,11 @@ private:
 /// K (1 - D) delta, except that a closing normal part (g_n < 0) keeps the full stiffness K, so
 /// that the surfaces do not pass through each other, and the primary surface takes the opposite.  The
 /// damage D grows with the largest effective opening kappa = max sqrt(<g_n>^2 + g_t^2) reached:
-/// D = 0 up to delta_0 = strength / K, D = delta_f (kappa - delta_0) / (kappa (delta_f - delta_0))
-/// up to delta_f = 2 toughness / strength, and D = 1 beyond, so that the traction peaks at the
-/// strength and the work of separation per area is the toughness.  The largest opening of each
+/// D = 0 up to delta_0 = cohesive_strength / K,
+/// D = delta_f (kappa - delta_0) / (kappa (delta_f - delta_0)) up to
+/// delta_f = 2 fracture_energy / cohesive_strength, and D = 1 beyond, so that the traction peaks
+/// at the cohesive strength and the work of separation per area is the fracture energy.  The
+/// largest opening of each
 /// pair is a history that a checkpoint keeps (CheckpointHistory), by the element of the secondary
 /// side, the side and the place of the pair along it.
 class CohesiveZone : public IntegratedBC, public CheckpointHistory
@@ -610,63 +628,70 @@ public:
   {
     InputParameters p = IntegratedBC::validParams();
     p.setClassDescription(
-        "A cohesive zone between the surface 'boundary' (secondary) and 'primary_boundary' of a "
-        "two-dimensional problem, plane or axisymmetric, which coincide at the start. The "
-        "traction on the secondary surface is K (1 - D) delta, with K the 'stiffness', delta "
-        "the separation of the two surfaces and D the damage, and the primary surface takes the "
-        "opposite. A closing normal separation keeps the full stiffness K, so that the surfaces "
-        "do not pass through each other. The bilinear traction-separation law, normal and "
-        "tangential, makes the traction peak at the 'strength', and the work of separation per "
-        "unit area is the 'toughness'. The damage grows with the largest opening reached and "
-        "does not heal. 'variable' is one of the displacements, and one object acts on all of "
-        "them.");
-    p.addRequired("primary_boundary", ParameterKind::String, "The primary surface.");
+        "A cohesive zone between the surface 'secondary' and the surface 'primary' of a "
+        "two-dimensional problem, plane or axisymmetric, which coincide at the start. The traction "
+        "on the secondary surface is K (1 - D) delta, with K the 'cohesive_stiffness', delta the "
+        "separation of the two surfaces and D the damage, and the primary surface takes the "
+        "opposite. A closing normal separation keeps the full stiffness K, so that the surfaces do "
+        "not pass through each other. The bilinear traction-separation law, normal and tangential, "
+        "makes the traction peak at the 'cohesive_strength', and the work of separation per unit "
+        "area is the 'fracture_energy'. The damage grows with the largest opening reached and does "
+        "not heal. 'variable' is one of the displacements, and one object acts on all of them.");
+    p.remove("boundary");
+    p.addRequired("primary", ParameterKind::String, "The primary surface.");
+    p.addRequired("secondary",
+                  ParameterKind::StringList,
+                  "The secondary surface, on which the traction is integrated.");
     addDisplacementsParam(p, "The displacements of both bodies.");
-    p.addRequired("strength", ParameterKind::Real, "The largest traction (Pa).");
-    p.setRange("strength", ParameterRange::Positive);
-    p.addRequired(
-        "toughness", ParameterKind::Real, "The work of separation per unit area (J/m^2).");
-    p.setRange("toughness", ParameterRange::Positive);
-    p.addRequired("stiffness",
+    p.addRequired("cohesive_strength", ParameterKind::Real, "The largest traction (Pa).");
+    p.setRange("cohesive_strength", ParameterRange::Positive);
+    p.addRequired("fracture_energy",
+                  ParameterKind::Real,
+                  "The critical energy release rate G_c, the work of separation per unit area "
+                  "(J/m^2).");
+    p.setRange("fracture_energy", ParameterRange::Positive);
+    p.addRequired("cohesive_stiffness",
                   ParameterKind::Real,
                   "The stiffness K (Pa/m) of the undamaged zone, large against the stiffness of "
                   "the bodies, of the size of 50 times Young's modulus over the element size. The "
-                  "zone then opens by strength/K, a small fraction of an element, before it "
-                  "softens. The opening at failure, 2 toughness/strength, must exceed "
-                  "strength/K.");
-    p.setRange("stiffness", ParameterRange::Positive);
+                  "zone then opens by cohesive_strength/K, a small fraction of an element, before "
+                  "it softens. The opening at failure, 2 fracture_energy/cohesive_strength, must "
+                  "exceed cohesive_strength/K.");
+    p.setRange("cohesive_stiffness", ParameterRange::Positive);
     p.addOptional("thickness",
                   ParameterKind::Real,
                   1.0,
                   "The out-of-plane thickness (m) of a plane problem, as stress_divergence takes "
                   "it. Default 1, the default of stress_divergence.");
     p.setRange("thickness", ParameterRange::Positive);
-    p.addOptional("large_deformation",
-                  ParameterKind::Boolean,
-                  false,
-                  "Take the normal of the deformed secondary surface, for bodies at finite strain. "
-                  "Default false: the normal of the undeformed surface.");
+    p.addOptional("kinematics",
+                  ParameterKind::String,
+                  std::string("small"),
+                  "The kinematics of the bodies: small or finite. Finite takes the normal of the "
+                  "deformed secondary surface, for bodies at finite strain. Default small: the "
+                  "normal of the undeformed surface.");
     return p;
   }
   explicit CohesiveZone(const InputParameters & p)
-      : IntegratedBC(p), _K(p.getReal("stiffness")), _thickness(p.getReal("thickness")),
-        _large(p.getBool("large_deformation"))
+      : IntegratedBC(p), _K(p.getReal("cohesive_stiffness")), _thickness(p.getReal("thickness")),
+        _large(finiteKinematics(p, name()))
   {
-    const double strength = p.getReal("strength");
+    _boundaries = p.getStringList("secondary");
+    const double strength = p.getReal("cohesive_strength");
     _d0 = strength / _K;
-    _df = 2.0 * p.getReal("toughness") / strength;
+    _df = 2.0 * p.getReal("fracture_energy") / strength;
     if (_df <= _d0)
       throw InputError("'" + name() +
                        "': the zone would fail before it softens: the opening at "
-                       "failure, 2 toughness / strength, must exceed the elastic "
-                       "opening, strength / stiffness.");
+                       "failure, 2 fracture_energy / cohesive_strength, must exceed the elastic "
+                       "opening, cohesive_strength / cohesive_stiffness.");
   }
   bool isConstraint() const override { return true; }
   ADReal computeBoundaryFlux(const QpContext &) const override { return ADReal(0.0); }
   std::vector<std::string> constraintBoundaries() const override
   {
     std::vector<std::string> names = _boundaries;
-    names.push_back(_params.getString("primary_boundary"));
+    names.push_back(_params.getString("primary"));
     return names;
   }
 
@@ -680,7 +705,7 @@ public:
                        "only.");
     const CoordinateSystem coord = problem.coordinateSystem();
     _disp.clear();
-    for (const auto & d : _params.getStringList("displacements"))
+    for (const auto & d : _params.getStringList("displacement"))
       _disp.push_back(problem.variableIndex(d));
     // The pairs: the two Gauss points of each overlap of a secondary and a primary side, on the
     // undeformed surfaces.
@@ -699,8 +724,7 @@ public:
       { return ((x[0] - a[0]) * t0 + (x[1] - a[1]) * t1) / (L * L); };
       const auto off = [&](const Point & x) { return (x[0] - a[0]) * n0 + (x[1] - a[1]) * n1; };
       double covered = 0.0;
-      for (const auto & pe :
-           mortarEdges(mesh, {_params.getString("primary_boundary")}, false, name()))
+      for (const auto & pe : mortarEdges(mesh, {_params.getString("primary")}, false, name()))
       {
         const Point c = mesh.node(pe[0]), d = mesh.node(pe[1]);
         if (std::abs(off(c)) > 1e-8 * L || std::abs(off(d)) > 1e-8 * L)
@@ -925,7 +949,7 @@ public:
     IntegratedBC::initialSetup(problem);
     const Mesh & mesh = problem.mesh();
     _disp.clear();
-    for (const auto & d : _params.getStringList("displacements"))
+    for (const auto & d : _params.getStringList("displacement"))
       _disp.push_back(problem.variableIndex(d));
     if (static_cast<int>(_disp.size()) != mesh.spaceDimension())
       throw InputError("'" + name() + "': give one displacement per dimension of space.");

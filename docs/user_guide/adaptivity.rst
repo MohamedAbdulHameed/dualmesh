@@ -37,7 +37,7 @@ Adapt the mesh from the input
 -----------------------------
 
 The ``mesh_adaptivity`` section takes four keys, all required, and in a
-transient run a fifth, ``interval``.  The error indicator is that of
+transient run a fifth, ``step_interval``.  The error indicator is that of
 Zienkiewicz and Zhu [ZienkiewiczZhu1987]_.
 
 ``field``
@@ -62,10 +62,10 @@ Zienkiewicz and Zhu [ZienkiewiczZhu1987]_.
    An integer of at least 0: the most refinement levels a cell may have
    above its cell of the initial mesh.
 
-``interval``
+``step_interval``
    An integer of at least 1: the number of accepted time steps between two
    changes of the mesh in a transient run.  A steady run changes the mesh
-   after each solve, so the input refuses ``interval`` there.
+   after each solve, so the input refuses ``step_interval`` there.
 
 This plate of quadrilaterals is held at :math:`400\ \mathrm{K}` on its left
 side and at :math:`300\ \mathrm{K}` on its bottom side, so the temperature
@@ -76,9 +76,8 @@ jumps at the corner between them, where the run refines (from
 
    import dualmesh
 
-   plate = dualmesh.problem(
-       mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": "quadrilateral"}}
-   )
+   plate = dualmesh.Problem()
+   plate.mesh(rectangle={"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": "quadrilateral"})
    plate.physics("heat_conduction")
    plate.properties(thermal_conductivity="45 W/(m*K)")
    plate.boundary_conditions("left", temperature="400 K")
@@ -137,7 +136,7 @@ With a ``time`` section, the run calls
 transient loop`_) with the problem of the input on each mesh, and repeats
 these steps until it reaches the end time:
 
-#. It takes ``interval`` accepted time steps.
+#. It takes ``step_interval`` accepted time steps.
 #. It computes the indicators of the state it reached.
 #. It marks the cells below ``maximum_refinement_level`` to refine by
    ``refine_fraction``, and the cells to coarsen by ``coarsen_fraction``.
@@ -161,9 +160,8 @@ that side (from ``tests/python/test_adaptivity.py``):
 
    import dualmesh
 
-   plate = dualmesh.problem(
-       mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": "triangle"}}
-   )
+   plate = dualmesh.Problem()
+   plate.mesh(rectangle={"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": "triangle"})
    plate.physics("heat_conduction")
    plate.properties(
        thermal_conductivity="45 W/(m*K)",
@@ -172,14 +170,14 @@ that side (from ``tests/python/test_adaptivity.py``):
    )
    plate.initial_conditions(temperature="300 K")
    plate.boundary_conditions("left", temperature="400 K")
-   plate.time(end_time="2000 s", initial_time_step="100 s", step_control={"by": "fixed"})
-   plate.postprocessor("peak", maximum="temperature")
+   plate.time(end_time="2000 s", time_step="100 s", step_control={"by": "fixed"})
+   plate.postprocessors("peak", maximum="temperature")
    plate.mesh_adaptivity(
        field="temperature",
        refine_fraction=0.5,
        coarsen_fraction=0.05,
        maximum_refinement_level=3,
-       interval=2,
+       step_interval=2,
    )
    solution = plate.solve()
 
@@ -236,22 +234,22 @@ and calls it on every new mesh:
 
 
    def build(mesh):
-       problem = dualmesh.Problem(mesh)
+       problem = dualmesh.engine.Problem(mesh)
        problem.add_variable("u")
        problem.add_kernel("diffusion", variable="u")
-       problem.add_kernel("body_force", variable="u", value=1.0)
+       problem.add_kernel("body_force", variable="u", source=1.0)
        problem.add_boundary_condition("Dirichlet", mesh.sideset_names(), variable="u", value=0.0)
        return problem
 
 
    mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 4, 4, element_type="Tri3")
-   result = dualmesh.solve_with_adaptive_refinement(build, mesh, variable="u", num_cycles=4)
+   result = dualmesh.solve_with_adaptive_refinement(build, mesh, field="u", cycles=4)
    print(result.summary())
    problem = result.problem
 
 Each cycle builds the problem on the current mesh, sets the solution of the
 last mesh carried to this one as the start, solves, and computes the
-indicators of ``variable``.  ``variable`` is the name of a variable, or a
+indicators of ``field``.  ``field`` is the name of a variable, or a
 list of names, such as the components of a velocity, whose indicators add as
 squares.  The loop then marks the cells with ``marker``, and with
 ``coarsen_fraction`` the cells to coarsen, and changes the mesh.  The steady
@@ -260,21 +258,21 @@ loop of the input is this function.
 The parameters are:
 
 ``build_problem``
-   A function that takes a mesh and returns a :class:`~dualmesh.Problem`
+   A function that takes a mesh and returns a :class:`~dualmesh.engine.Problem`
    defined on it, ready to solve.  Building the problem again on each mesh
    keeps the conditions and the properties as you wrote them.
 
 ``mesh``
    The initial mesh.
 
-``num_cycles`` (default 3)
+``cycles`` (default 3)
    The most solves the loop takes, at least 1.
 
 ``marker`` (default :func:`~dualmesh.mark_by_error_fraction`)
    A function that takes the array of indicators, one per cell, and returns
    a boolean array of the cells to refine.
 
-``max_elements`` (default ``None``)
+``maximum_elements`` (default ``None``)
    The loop stops once the mesh has this many cells or more.
 
 ``callback`` (default ``None``)
@@ -298,10 +296,10 @@ The parameters are:
    mesh.  With ``None``, the levels are unbounded.
 
 The other keyword arguments are the solver options of
-:meth:`~dualmesh.Problem.solve`, for every solve of the loop.
+:meth:`~dualmesh.engine.Problem.solve`, for every solve of the loop.
 
-The loop stops after ``num_cycles`` solves, when the mesh has reached
-``max_elements``, or when the marker marks no cell below the maximum level.  It returns an
+The loop stops after ``cycles`` solves, when the mesh has reached
+``maximum_elements``, or when the marker marks no cell below the maximum level.  It returns an
 :class:`~dualmesh.AdaptivityResult` with ``problem`` and ``mesh``, the
 problem and the mesh of the last cycle, and one entry per cycle in
 ``num_elements``, ``num_dofs`` and ``estimated_error``.
@@ -314,7 +312,7 @@ Run the transient loop
 :func:`~dualmesh.solve_transient_with_adaptive_refinement` runs the transient
 loop at the object level.  It takes the function that builds the problem on a
 given mesh, as the steady loop does, and adapts the mesh after every
-``interval`` accepted time steps.  This unit square, insulated on every side
+``step_interval`` accepted time steps.  This unit square, insulated on every side
 and solved with DMCDM, starts with a sharp front at :math:`x = 0.5\ \mathrm{m}`
 between :math:`300\ \mathrm{K}` on its left and :math:`400\ \mathrm{K}` on
 its right.  The front spreads, the mesh follows it, and the plate keeps its
@@ -326,12 +324,12 @@ heat through every change of mesh (from ``tests/python/test_adaptivity.py``):
 
 
    def plate(mesh):
-       problem = dualmesh.Problem(mesh, method="DMCDM")
+       problem = dualmesh.engine.Problem(mesh, method="DMCDM")
        problem.add_physics(
            "heat_conduction",
            thermal_conductivity=1.0,
            density=2.0,
-           specific_heat=3.0,
+           specific_heat_capacity=3.0,
            initial_condition="350 + 50*tanh((x - 0.5)/0.01)",
        )
        return problem
@@ -344,16 +342,16 @@ heat through every change of mesh (from ``tests/python/test_adaptivity.py``):
        "temperature",
        end_time=0.015,
        time_step=0.0015,
-       interval=2,
+       step_interval=2,
        coarsen_fraction=0.05,
        maximum_refinement_level=2,
-       time_stepper="fixed",
+       step_control={"by": "fixed"},
    )
    print(result.summary())
    problem = result.problem
 
 The loop takes the steps of `The transient loop`_.  It takes the parameters
-``build_problem``, ``mesh``, ``variable``, ``marker``, ``callback``,
+``build_problem``, ``mesh``, ``field``, ``marker``, ``callback``,
 ``report``, ``coarsen_fraction`` and ``maximum_refinement_level`` of the
 steady loop (see `Run the loop`_), with these differences:
 
@@ -361,7 +359,7 @@ steady loop (see `Run the loop`_), with these differences:
    The run goes from ``start_time`` to ``end_time``, in s, and
    ``time_step`` is its first step, in s.
 
-``interval``
+``step_interval``
    The number of accepted time steps between two changes of the mesh, at
    least 1.
 
@@ -379,7 +377,7 @@ steady loop (see `Run the loop`_), with these differences:
    files of all the meshes form one numbering and one collection.
 
 The other keyword arguments are the options of
-:meth:`~dualmesh.Problem.solve_transient`, such as ``time_stepper``, and its
+:meth:`~dualmesh.engine.Problem.solve_transient`, such as ``step_control``, and its
 solver options, for every interval.  The loop returns a
 :class:`~dualmesh.TransientAdaptivityResult` with ``problem`` and ``mesh`` at
 the end time, the times of the accepted steps in ``times``, the history of
@@ -393,18 +391,18 @@ Choose the marking rule
 Three functions turn the indicators :math:`\eta_K` of the cells :math:`K`
 into a boolean array of the cells to refine:
 
-:func:`~dualmesh.mark_by_error_fraction` ``(indicators, fraction=0.5)``
+:func:`~dualmesh.mark_by_error_fraction` ``(indicators, refine_fraction=0.5)``
    Bulk marking [Dorfler1996]_: the smallest set of cells whose
-   :math:`\eta_K^2` sum to ``fraction`` of the total.
+   :math:`\eta_K^2` sum to ``refine_fraction`` of the total.
 
-:func:`~dualmesh.mark_by_fraction` ``(indicators, fraction=0.3)``
-   The ``fraction`` of the cells with the largest indicators, rounded up.
+:func:`~dualmesh.mark_by_fraction` ``(indicators, refine_fraction=0.3)``
+   The ``refine_fraction`` of the cells with the largest indicators, rounded up.
 
 :func:`~dualmesh.mark_by_threshold` ``(indicators, threshold)``
    Every cell whose indicator exceeds ``threshold``, in the unit of the
    indicator.
 
-The first two take ``fraction`` from above 0 to 1, and mark no cell when
+The first two take ``refine_fraction`` from above 0 to 1, and mark no cell when
 every indicator is zero.  To pass a parameter, wrap the function:
 
 .. code-block:: python
@@ -412,8 +410,8 @@ every indicator is zero.  To pass a parameter, wrap the function:
    result = dualmesh.solve_with_adaptive_refinement(
        build,
        mesh,
-       variable="u",
-       num_cycles=12,
+       field="u",
+       cycles=12,
        marker=lambda indicators: dualmesh.mark_by_error_fraction(indicators, 0.4),
    )
 
@@ -437,7 +435,7 @@ unit circle on its outer side (from ``tests/python/test_adaptivity.py``):
 
 
    def build(mesh):
-       problem = dualmesh.Problem(mesh)
+       problem = dualmesh.engine.Problem(mesh)
        problem.add_variable("u")
        problem.add_kernel("diffusion", variable="u")
        problem.add_boundary_condition("Dirichlet", "outer", variable="u", value=0.0)
@@ -451,7 +449,7 @@ unit circle on its outer side (from ``tests/python/test_adaptivity.py``):
 
 
    result = dualmesh.solve_with_adaptive_refinement(
-       build, mesh, "u", num_cycles=4, boundaries={"outer": onto_circle}
+       build, mesh, "u", cycles=4, boundaries={"outer": onto_circle}
    )
 
 Refine once
@@ -466,7 +464,7 @@ mesh.  Each call starts a new refinement history.  For repeated refinement,
 use :func:`~dualmesh.solve_with_adaptive_refinement`, which keeps one history
 for all its cycles, as newest-vertex bisection of triangles needs.
 
-:meth:`~dualmesh.Problem.error_indicator` returns the indicator of each cell
+:meth:`~dualmesh.engine.Problem.error_indicator` returns the indicator of each cell
 for one variable, to mark the cells by a rule of your own.
 
 Adaptive runs in parallel
@@ -474,5 +472,5 @@ Adaptive runs in parallel
 
 The adaptive loops run on several processes (see :doc:`solving`).  Every process holds
 the whole mesh and its refinement history, and marks it from the indicators
-of the whole mesh, which :meth:`~dualmesh.Problem.gathered_error_indicator`
+of the whole mesh, which :meth:`~dualmesh.engine.Problem.gathered_error_indicator`
 returns.  Every process therefore adapts the mesh in the same way.

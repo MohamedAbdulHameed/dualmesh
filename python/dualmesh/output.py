@@ -6,9 +6,8 @@ tells the study where to write the files, at which times, which fields and
 in which formats::
 
     output = dualmesh.Output(
-        directory="results",
-        file_base="plate",
-        interval=10.0,
+        file="results/plate",
+        time_interval=10.0,
         fields=["temperature"],
         formats=["vtu", "csv"],
     )
@@ -40,36 +39,33 @@ OUTPUT_FORMATS = ("vtu", "csv")
 @keyword_checked
 @dataclass
 class Output:
-    """The files that a study writes: the directory, the name, the times, the
-    fields and the formats."""
+    """The files that a study writes: the path of the files, the times, the fields and the
+    formats."""
 
-    directory: str = parameter(
-        ".",
-        description="Directory of the files. The study makes the directory when it does not exist. Default '.', the working directory.",
-    )
-    file_base: str = parameter(
-        "output", description="Start of the name of every file. Default output."
+    file: str = parameter(
+        "output",
+        description="Path of the files, the folder and the start of the name of every file together, such as results/plate. The study makes the folder when it does not exist. Default output, files in the working directory.",
     )
     times: Sequence[float] | None = parameter(
         None,
         unit="s",
-        description="Times at which a transient study writes the fields. The time steps land on these times. Give at most one of times, interval and step_interval. Default None: the times of interval or step_interval, or the start and the end of the study when neither is given.",
+        description="Times at which a transient study writes the fields. The time steps land on these times. Give at most one of times, time_interval and step_interval. Default None: the times of time_interval or step_interval, or the start and the end of the study when neither is given.",
     )
-    interval: float | None = parameter(
+    time_interval: float | None = parameter(
         None,
         unit="s",
-        description="Time between two outputs of a transient study, from its start time. The study also writes the fields at its end time. Give at most one of times, interval and step_interval. Default None: the times of times or step_interval.",
+        description="Time between two outputs of a transient study, from its start time. The study also writes the fields at its end time. Give at most one of times, time_interval and step_interval. Default None: the times of times or step_interval.",
     )
     step_interval: int | None = parameter(
         None,
-        description="A transient study writes the fields at its start, every this many accepted steps and after its last step. The steps keep the sizes that the stepper chooses. Give at most one of times, interval and step_interval. Default None: the times of times or interval.",
+        description="A transient study writes the fields at its start, every this many accepted steps and after its last step. The steps keep the sizes that the step control chooses. Give at most one of times, time_interval and step_interval. Default None: the times of times or time_interval.",
     )
     fields: Sequence[str] | None = parameter(
         None, description="Variables that the files contain. Default None: all the variables."
     )
     checkpoint_interval: int | None = parameter(
         None,
-        description="A transient study writes a checkpoint every this many accepted steps of the run, counted from its start or its restart, and after its last step, to the file of the name with the extension .chk (one file, replaced each time), from which solve_transient(restart=...) continues the run on any number of processes. Default None: no checkpoint.",
+        description="A transient study writes a checkpoint every this many accepted steps of the run, counted from its start or its restart, and after its last step, to the file of the name with the extension .chk (one file, replaced each time), from which solve_transient(restart_file=...) continues the run on any number of processes. Default None: no checkpoint.",
     )
     formats: Sequence[str] = parameter(
         ("vtu",),
@@ -79,15 +75,19 @@ class Output:
     def __post_init__(self):
         given = [
             name
-            for name in ("times", "interval", "step_interval")
+            for name in ("times", "time_interval", "step_interval")
             if getattr(self, name) is not None
         ]
         if len(given) > 1:
             raise InputError(
-                f"Output: give at most one of times, interval and step_interval, which all set the output times, not {' and '.join(given)}."
+                f"Output: give at most one of times, time_interval and step_interval, which all set the output times, not {' and '.join(given)}."
             )
-        if self.interval is not None and not self.interval > 0.0:
-            raise InputError(f"Output: interval must be positive, not {self.interval}.")
+        if self.time_interval is not None and not self.time_interval > 0.0:
+            raise InputError(f"Output: time_interval must be positive, not {self.time_interval}.")
+        if not self.file or os.path.basename(self.file) in ("", ".", ".."):
+            raise InputError(
+                f"Output: file is a path that ends with the start of the name of the files, such as results/plate, not '{self.file}'."
+            )
         for name in ("step_interval", "checkpoint_interval"):
             steps = getattr(self, name)
             if steps is not None and (int(steps) != steps or steps < 1):
@@ -125,19 +125,19 @@ class Output:
                     f"Output: the times must be in the interval of the study, from {start} s to {end} s."
                 )
             return times
-        if self.interval is not None:
-            count = int(numpy.floor((end - start) / self.interval * (1.0 + 1e-12)))
-            times = start + self.interval * numpy.arange(count + 1)
+        if self.time_interval is not None:
+            count = int(numpy.floor((end - start) / self.time_interval * (1.0 + 1e-12)))
+            times = start + self.time_interval * numpy.arange(count + 1)
             if end - times[-1] > 1e-8 * abs(end - start):
                 times = numpy.append(times, end)
             return times
         return numpy.array([start, end])
 
     def path(self, suffix: str) -> str:
-        """The path of a file: the directory, the file base and ``suffix``.
-        The directory is made when it does not exist."""
-        Path(self.directory).mkdir(parents=True, exist_ok=True)
-        return os.path.join(self.directory, self.file_base + suffix)
+        """The path of a file: ``file`` and ``suffix``.  The folder of ``file`` is made when it
+        does not exist."""
+        Path(os.path.dirname(self.file) or ".").mkdir(parents=True, exist_ok=True)
+        return self.file + suffix
 
 
 class Series:
@@ -174,7 +174,8 @@ class Series:
             "<Collection>",
         ]
         for index, time in sorted(self.times.items()):
-            name = f"{self.output.file_base}_{index:05d}.{extension}"
+            name = f"{os.path.basename(self.output.file)}_{index:05d}.{extension}"
+
             lines.append(f'<DataSet timestep="{time:.12g}" file="{name}"/>')
         lines += ["</Collection>", "</VTKFile>", ""]
         path = self.output.path(".pvd")

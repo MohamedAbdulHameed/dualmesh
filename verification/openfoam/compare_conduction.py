@@ -32,7 +32,7 @@ def solve_with_dualmesh(nx: int, ny: int, method: str = "dmcdm"):
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=0.2, y_min=0.0, y_max=0.1, num_x_elements=nx, num_y_elements=ny
     )
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature", diffusivity=0.2)
     problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=500.0)

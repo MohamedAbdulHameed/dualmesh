@@ -178,7 +178,7 @@ Finite elements
    and selective integration techniques in the finite element analysis of
    plates", *Nuclear Engineering and Design*, 46(1):203–222, 1978.
    DOI: 10.1016/0029-5493(78)90184-X.  The selective reduced integration of
-   the ``reduced_integration`` parameter.
+   the parameter ``integration = "reduced"``.
 
 .. [MalkusHughes1978] D. S. Malkus and T. J. R. Hughes, "Mixed finite element
    methods: reduced and selective integration techniques: a unification of

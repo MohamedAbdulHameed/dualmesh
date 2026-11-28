@@ -5,10 +5,14 @@
 #include "dualmesh/base/Kernel.h"
 #include "dualmesh/base/Problem.h"
 #include "dualmesh/fe/Assembly.h"
+#include "dualmesh/modules/Framework.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -323,7 +327,9 @@ public:
         held.push_back(level.dof);
     return held;
   }
-  void notePressureLevelFlux(const Problem & problem) override;
+  void balanceEnclosedFlux(const Problem & problem, Vector & R) override;
+  void checkPrescribedNetFlux(const Problem & problem) const override;
+  void beginSolve() override { _net_flux_checked = false; }
   void settlePressureLevels(Problem & problem, Vector & R, const ResidualAt & residual) override;
   void addStartProjection(std::function<double(Vector &)> project) override
   {
@@ -350,24 +356,24 @@ private:
   /// over the held pressures of |shift| times the size of the constant pressure in that equation.
   std::vector<double> pressureLevelChange(const Problem & problem,
                                           const std::vector<double> & shifts) const;
-  /// Warn once when the mass equation of a held unknown, at the converged @p R, carries a net
-  /// flux of the boundary: data that an incompressible flow cannot satisfy.
-  void checkPressureLevelBalance(const Problem & problem, const Vector & R);
 
   /// A pressure whose level is free: the variable, the unknown held for it (-1 on a process
-  /// that does not have it), the norm of |J| times its constant mode, the largest norm of its
-  /// mass residual at the start of a solve (the scale of the boundary flux), the weights of its
-  /// mean (nodeWeights), and whether the net flux was reported.
+  /// that does not have it), the norm of |J| times its constant mode, the weights of its mean
+  /// (nodeWeights), the whole weight of each node over the processes, whether this process owns
+  /// the unknown of each node, and the sum of the whole weights.
   struct PressureLevel
   {
     int variable = -1;
     Index dof = -1;
     /// The size of the constant pressure in each equation, the norm of |J| 1_p over its unknowns.
     std::vector<double> scales;
-    double flux = 0.0;
     Vector weight;
-    bool warned = false;
+    Vector full_weight;
+    std::vector<char> owned;
+    double total_weight = 0.0;
   };
+  /// Whether the data of the enclosed flow were checked in this solve (checkPrescribedNetFlux).
+  bool _net_flux_checked = false;
   bool _levels_checked = false;
   std::vector<PressureLevel> _levels;
   std::vector<std::function<double(Vector &)>> _start_projections;
@@ -571,6 +577,33 @@ FluidSystem::holdPressureLevels(const Problem & problem, const SparseMatrix & J)
     if (held >= 0)
       level.dof = problem.dof(held, p);
     level.weight = problem.nodeWeights(p);
+    // The weight of the equation of every unknown: the integral of its test function (that of the
+    // corner shape of a first-order pressure), that of a dependent node folded onto its primaries
+    // as its equation is, summed over the processes that share the node.  The owner of each
+    // unknown, so that a sum over the processes counts each node once.
+    {
+      const Vector tests = problem.testWeights(p);
+      Vector weights = Vector::Zero(problem.numDofs());
+      for (Index n = 0; n < mesh.numNodes(); ++n)
+        weights[problem.dof(n, p)] = tests[n];
+      problem.foldDependents(weights, nullptr);
+      par.addAtNodes(weights.data(), problem.numVariables());
+      level.full_weight = Vector::Zero(mesh.numNodes());
+      for (Index n = 0; n < mesh.numNodes(); ++n)
+        level.full_weight[n] = weights[problem.dof(n, p)];
+    }
+    const GlobalRows numbering = par.globalRows(problem);
+    level.owned.assign(static_cast<std::size_t>(mesh.numNodes()), 0);
+    double total = 0.0;
+    for (Index n = 0; n < mesh.numNodes(); ++n)
+    {
+      const Index d = problem.dof(n, p);
+      level.owned[static_cast<std::size_t>(n)] = numbering.owned_dof[static_cast<std::size_t>(d)] &&
+                                                 problem.activeDofs()[d] && !problem.isDependent(d);
+      if (level.owned[static_cast<std::size_t>(n)])
+        total += level.full_weight[n];
+    }
+    level.total_weight = par.sum(total);
     _levels.push_back(std::move(level));
   }
   _levels_checked = true;
@@ -640,42 +673,147 @@ FluidSystem::pressureLevelChange(const Problem & problem, const std::vector<doub
 }
 
 void
-FluidSystem::notePressureLevelFlux(const Problem & problem)
+FluidSystem::balanceEnclosedFlux(const Problem & problem, Vector & R)
 {
-  const Parallel & par = problem.parallel();
-  const std::vector<char> fixed = problem.constrainedDofs();
-  const Vector & residual = problem.lastResidual();
-  for (auto & level : _levels)
+  // The mass equations of an enclosed incompressible flow sum to the net flux of its prescribed
+  // velocity, whatever its free unknowns (J^T 1 = 0 in their columns).  Data whose net flux is
+  // zero (checkPrescribedNetFlux) leave a remainder of the order of the error of their
+  // interpolation, which would go to the equation of the held unknown, and the flow would take
+  // it in there.  It is spread over the mass equations by the weights of their nodes, a uniform
+  // sink of the size of that error, as the start projection spreads the divergence of the data
+  // (ProjectionStart.cpp, spreadDivergence).  The Jacobian does not change: the remainder does
+  // not depend on the free unknowns.
+  if (_levels.empty())
+    return;
+  if (!_net_flux_checked)
   {
-    Vector flux = Vector::Zero(problem.numDofs());
-    for (Index n = 0; n < problem.mesh().numNodes(); ++n)
-      if (!fixed[problem.dof(n, level.variable)])
-        flux[problem.dof(n, level.variable)] = residual[problem.dof(n, level.variable)];
-    level.flux = std::max(level.flux, par.norm(flux));
+    checkPrescribedNetFlux(problem);
+    _net_flux_checked = true;
+  }
+  const Parallel & par = problem.parallel();
+  const Index nodes = problem.mesh().numNodes();
+  for (const auto & level : _levels)
+  {
+    double remainder = 0.0;
+    for (Index n = 0; n < nodes; ++n)
+      if (level.owned[static_cast<std::size_t>(n)])
+        remainder += R[problem.dof(n, level.variable)];
+    const double share = par.sum(remainder) / level.total_weight;
+    for (Index n = 0; n < nodes; ++n)
+    {
+      const Index d = problem.dof(n, level.variable);
+      if (problem.activeDofs()[d] && !problem.isDependent(d))
+        R[d] -= share * level.full_weight[n];
+    }
   }
 }
 
 void
-FluidSystem::checkPressureLevelBalance(const Problem & problem, const Vector & R)
+FluidSystem::checkPrescribedNetFlux(const Problem & problem) const
 {
+  // An incompressible fluid enclosed by its boundary takes in no net flux, so prescribed data
+  // with one give a problem with no solution.  The net flux of the data is the integral of g.n
+  // over the boundary, of the prescribed velocity g at the points of each side, which the
+  // interpolation does not touch.  Two Gauss rules, of 3 and 6 points along each direction of a
+  // side, estimate the error of
+  // the integral of data that the rules do not resolve (a jump inside a side).  A net flux within
+  // that error, or within 1e-6 of the integral of |g.n|, the size of the error of the
+  // interpolation of the data that the solve spreads (balanceEnclosedFlux), is none.  The check is
+  // skipped where a side prescribes its normal velocity by no value condition, or where a value
+  // condition is on a node set, which gives no sides to integrate.
+  const double time = problem.time();
+  const Mesh & mesh = problem.mesh();
   const Parallel & par = problem.parallel();
-  for (auto & level : _levels)
+  for (const auto & k : problem.kernels())
   {
-    const double imbalance = par.maximum(level.dof >= 0 ? std::abs(R[level.dof]) : 0.0);
-    if (level.warned || !(level.flux > 0.0) || imbalance <= 1e-6 * level.flux)
+    const auto * mass = dynamic_cast<const MassEquation *>(k.get());
+    if (!mass)
       continue;
-    level.warned = true;
-    if (par.isRoot())
-      std::fprintf(stderr,
-                   "dualmesh: warning: the velocity prescribed on the boundary of the enclosed "
-                   "flow of '%s' carries a net flux of %.3g (%.2g of its boundary flux). An "
-                   "incompressible flow cannot take it in, so it goes to the mass equation of "
-                   "the one pressure unknown that fixes the pressure level, and the pressure has "
-                   "a spike there. Prescribe a velocity whose net flux is zero, or give the flow "
-                   "an outlet.\n",
-                   problem.variable(level.variable).name.c_str(),
-                   imbalance,
-                   imbalance / level.flux);
+    const FlowCoefficients flow = flowCoefficientsAt(problem, *mass, mesh.node(0));
+    // The value condition of each velocity component on each side.
+    bool unknown = false;
+    std::map<Side, std::array<const DirichletBC *, 3>> given;
+    for (const auto & bc : problem.nodalBCs())
+    {
+      const auto * value = dynamic_cast<const DirichletBC *>(bc.get());
+      if (!value)
+        continue;
+      for (int c = 0; c < flow.num_velocities; ++c)
+        if (bc->variable() == flow.velocities[c])
+          for (const std::string & name : bc->boundaries())
+          {
+            if (!mesh.sidesets().count(name))
+            {
+              unknown = true;
+              continue;
+            }
+            for (const Side & side : mesh.sideset(name))
+            {
+              auto & slot =
+                  given.try_emplace(side, std::array<const DirichletBC *, 3>{}).first->second;
+              slot[static_cast<std::size_t>(c)] = value;
+            }
+          }
+    }
+    double net[2] = {0.0, 0.0}, size = 0.0;
+    MappedPoint mapped;
+    std::vector<IntegrationPoint> points;
+    for (const auto & [side, values] : given)
+    {
+      const Element & element = mesh.element(side.first);
+      for (int r = 0; r < 2; ++r)
+      {
+        QuadratureSpec rule;
+        rule.points = r == 0 ? 3 : 6;
+        buildSidePoints(mesh, side, false, rule, points);
+        for (const IntegrationPoint & ip : points)
+        {
+          mapPoint(mesh, element, ip.xi, mapped);
+          double flux = 0.0, measure = 0.0;
+          for (int c = 0; c < flow.num_velocities; ++c)
+            measure = std::max(measure, std::abs(ip.area[c]));
+          for (int c = 0; c < flow.num_velocities; ++c)
+          {
+            // A component along the side carries no flux, to the round-off of the normal.
+            const double area = ip.area[c];
+            if (std::abs(area) <= 1e-12 * measure)
+              continue;
+            if (!values[static_cast<std::size_t>(c)])
+            {
+              unknown = true;
+              continue;
+            }
+            flux += values[static_cast<std::size_t>(c)]->computeValue(mapped.x, time) * area;
+          }
+          flux *= problem.coordFactor(mapped.x);
+          net[r] += flux;
+          if (r == 1)
+            size += std::abs(flux);
+        }
+      }
+    }
+    if (par.any(unknown))
+      continue;
+    const double flux = par.sum(net[1]), coarse = par.sum(net[0]), scale = par.sum(size);
+    const double tolerance = 1e-6 * scale + 10.0 * std::abs(flux - coarse);
+    if (!(scale > 0.0) || std::abs(flux) <= tolerance)
+      continue;
+    // The flux of a plane flow is per metre of its depth.
+    const bool plane = problem.mesh().spaceDimension() < 3 &&
+                       problem.coordinateSystem() == CoordinateSystem::Cartesian;
+    char numbers[96];
+    std::snprintf(numbers,
+                  sizeof(numbers),
+                  "%.3g %s, %.2g",
+                  flux,
+                  plane ? "m^2/s" : "m^3/s",
+                  std::abs(flux) / scale);
+    throw InputError("boundary_conditions: the velocity prescribed on the boundary of the "
+                     "enclosed flow carries a net flux of " +
+                     std::string(numbers) +
+                     " of its boundary flux. An incompressible fluid enclosed by its boundary "
+                     "takes in no net flux, so the problem has no solution. Prescribe a velocity "
+                     "whose net flux is zero, or give the flow an outlet.");
   }
 }
 
@@ -690,7 +828,6 @@ FluidSystem::settlePressureLevels(Problem & problem, Vector & R, const ResidualA
   // own, and the problem needs the level as data.  The last residual is that of the solution.
   if (_levels.empty())
     return;
-  checkPressureLevelBalance(problem, problem.lastResidual());
   const std::vector<char> fixed = problem.constrainedDofs();
   Vector reactions = Vector::Zero(problem.numDofs());
   for (Index d = 0; d < problem.numDofs(); ++d)

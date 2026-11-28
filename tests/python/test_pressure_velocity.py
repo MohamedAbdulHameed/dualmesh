@@ -24,15 +24,17 @@ measured pressure orders, 1.3 to 1.7, are above the guaranteed one.
 
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
+
 import dualmesh
 import numpy
 import pytest
 
 sympy = pytest.importorskip("sympy")
 from dualmesh import mms  # noqa: E402
-from helpers import Ghia_differences, lid_driven_cavity  # noqa: E402
 
-methods = ["fem", "dmcdm"]
+methods = ["FEM", "DMCDM"]
 
 # A divergence-free velocity (from a stream function) and a pressure with no
 # symmetry, on a square that is not centred on a symmetry line of either.
@@ -71,7 +73,7 @@ def _check(result, velocity):
 def _flow_study(fields, dimension, coordinates="cartesian", outflow=None, **options):
     """A manufactured incompressible flow in the stabilised pressure formulation."""
     study = mms.ManufacturedSolution(
-        fields, dimension=dimension, coordinates=coordinates, flux_boundaries=outflow
+        fields, dimension=dimension, coordinate_system=coordinates, flux_boundaries=outflow
     )
     study.add_physics("fluid_dynamics", formulation="equal_order", **options)
     return study
@@ -156,16 +158,48 @@ def test_newton_converges_quadratically(method):
     assert result.total_iterations <= 8
 
 
+def Ghia_reference():
+    """The module that holds the centreline velocities of Ghia, Ghia and Shin (1982) at Re = 100:
+    velocity_x at the heights ghia_y on the vertical centreline, and velocity_y at the abscissae
+    ghia_x on the horizontal one."""
+    path = Path(__file__).resolve().parents[2] / "verification" / "openfoam" / "compare_cavity.py"
+    spec = importlib.util.spec_from_file_location("compare_cavity", path)
+    reference = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reference)
+    return reference
+
+
+def Ghia_differences(mesh, method, formulation):
+    """The lid-driven cavity at Re = 100 on the unit square of the mesh section mesh: a fluid of
+    density 100 kg/m^3 and viscosity 1 Pa s, the lid at the top moving at 1 m/s and the other
+    walls at rest.  The walls come after the lid, so that the two top corner nodes of the node
+    based methods belong to the walls and the lid does not leak.  Returns the largest differences
+    of velocity_x along the vertical centreline and of velocity_y along the horizontal centreline
+    from the values of Ghia, Ghia and Shin (1982)."""
+    reference = Ghia_reference()
+    cavity = dualmesh.Problem({"mesh": mesh, "method": method})
+    cavity.physics("fluid_dynamics", formulation=formulation)
+    cavity.properties(density="100 kg/m^3", dynamic_viscosity="1 Pa*s")
+    cavity.boundary_conditions("top", velocity=["1 m/s", "0 m/s"])
+    for wall in ("left", "right", "bottom"):
+        cavity.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+    for index, y in enumerate(reference.ghia_y):
+        cavity.postprocessors(f"u_{index}", value="velocity_x", point=["0.5 m", f"{float(y)} m"])
+    for index, x in enumerate(reference.ghia_x):
+        cavity.postprocessors(f"v_{index}", value="velocity_y", point=[f"{float(x)} m", "0.5 m"])
+    solution = cavity.solve(report="none")
+    u = numpy.array([solution.postprocessor(f"u_{k}")[0] for k in range(len(reference.ghia_y))])
+    v = numpy.array([solution.postprocessor(f"v_{k}")[0] for k in range(len(reference.ghia_x))])
+    return numpy.max(numpy.abs(u - reference.ghia_u)), numpy.max(numpy.abs(v - reference.ghia_v))
+
+
 @pytest.mark.parametrize("method", methods)
 def test_cavity_matches_ghia(method):
     """Re = 100 on a 32 by 32 mesh: the centreline velocities are within 0.015
     of the tabulated values of Ghia, Ghia and Shin (1982); the measured
     differences are 0.002 to 0.014."""
-    problem = lid_driven_cavity(
-        method, 32, dynamic_viscosity=1.0, density=100.0, formulation="equal_order"
-    )
-    problem.solve()
-    u_difference, v_difference = Ghia_differences(problem)
+    square = {"rectangle": {"size": ["1 m", "1 m"], "cells": [32, 32]}}
+    u_difference, v_difference = Ghia_differences(square, method, "equal_order")
     assert u_difference < 0.015
     assert v_difference < 0.015
 

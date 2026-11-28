@@ -32,7 +32,7 @@ def add_contact(solid, boundary, parameters: dict):
     problem.add_variable(pressure, unit="Pa")
     traction = None
     if friction > 0.0:
-        traction = f"contact_traction{suffix}"
+        traction = f"tangential_traction{suffix}"
         problem.add_variable(traction, unit="Pa")
     solid._contacts.append(
         {
@@ -48,11 +48,11 @@ def add_contact(solid, boundary, parameters: dict):
 
 def add_cohesive_zone(solid, boundary, parameters: dict):
     """A cohesive zone between two surfaces that coincide at the start."""
-    where = f"{label(solid.type_name, solid.name)}, condition 'cohesive'"
-    needed = {"primary", "secondary", "strength", "toughness"}
+    where = f"{label(solid.type_name, solid.name)}, condition 'cohesive_zone'"
+    needed = {"primary", "secondary", "cohesive_strength", "fracture_energy"}
     if boundary is not None or set(parameters) != needed:
         raise InputError(
-            f"{where}: give primary and secondary (the two surfaces), strength (Pa) and toughness (J/m^2); no boundary."
+            f"{where}: give primary and secondary (the two surfaces), cohesive_strength (Pa) and fracture_energy (J/m^2); no boundary."
         )
     if solid._structural or solid.formulation in MEMBERS:
         raise InputError(f"{where}: a cohesive zone acts between continua.")
@@ -67,10 +67,11 @@ def add_roller(solid, value: str, boundary, parameters: dict):
     where = f"{label(solid.type_name, solid.name)}, condition 'normal_displacement'"
     if boundary is None or parameters:
         raise InputError(
-            f"{where}: give the boundary only; the value is an expression of x, y, z and t."
+            f"{where}: give the boundary only; the value is a formula of x, y, z and t."
         )
     if solid._structural or solid.formulation in MEMBERS:
         raise InputError(f"{where}: available for continua.")
+    value = solid._formula(value, "m", where, "normal_displacement")
     solid._rollers = getattr(solid, "_rollers", [])
     force = f"normal_force{'' if not solid._rollers else f'_{len(solid._rollers)}'}"
     solid._problem.add_variable(force, unit="N")
@@ -86,12 +87,12 @@ def scale_modulus(solid, physical: bool = False) -> float:
     number."""
     if solid._anisotropic:
         return float(max(anisotropy.global_stiffness(solid).diagonal()[:3]))
-    if isinstance(solid.youngs_modulus, (int, float)):
-        return float(solid.youngs_modulus)
+    if isinstance(solid.Young_modulus, (int, float)):
+        return float(solid.Young_modulus)
     if physical:
         raise InputError(
             f"{label(solid.type_name, solid.name)}: a cohesive zone is 50 E / h stiff before "
-            "it opens, with E the Young's modulus, so it needs youngs_modulus as a number."
+            "it opens, with E the Young's modulus, so it needs Young_modulus as a number."
         )
     return 1.0
 
@@ -114,7 +115,7 @@ def surface_stiffness(solid, mesh, boundary: str, physical: bool = False) -> flo
 def build_rollers(solid, problem) -> None:
     """The normal_displacement objects, with the scale of their equations E h^(d - 2) times
     the thickness, the stiffness of a node (it changes the conditioning only)."""
-    names = [v for v in solid.variable_names() if v.startswith("disp_")]
+    names = [v for v in solid.variable_names() if v.startswith("displacement_")]
     for roller in getattr(solid, "_rollers", []):
         h = mean_side_length(problem.mesh, roller["boundary"])
         scale = scale_modulus(solid) * h ** (len(names) - 2) * solid._plane_thickness()
@@ -122,7 +123,7 @@ def build_rollers(solid, problem) -> None:
             "normal_displacement",
             roller["boundary"],
             variable=roller["force"],
-            displacements=names,
+            displacement=names,
             value=roller["value"],
             stiffness_scale=scale,
         )
@@ -131,35 +132,36 @@ def build_rollers(solid, problem) -> None:
 def build_interfaces(solid, problem) -> None:
     """The mortar_contact objects, with the scale of their complementarity functions E / h
     (it changes the convergence only), and the cohesive_zone objects, 50 E / h stiff."""
-    names = [v for v in solid.variable_names() if v.startswith("disp_")]
+    names = [v for v in solid.variable_names() if v.startswith("displacement_")]
     mesh = problem.mesh
+    kinematics = "finite" if solid._finite else "small"
     for zone in getattr(solid, "_cohesive_zones", []):
         stiffness = surface_stiffness(solid, mesh, zone["secondary"], physical=True)
         problem.add_boundary_condition(
             "cohesive_zone",
-            zone["secondary"],
             variable=names[0],
-            primary_boundary=zone["primary"],
-            displacements=names,
-            strength=float(zone["strength"]),
-            toughness=float(zone["toughness"]),
-            stiffness=50.0 * stiffness,
+            primary=zone["primary"],
+            secondary=[zone["secondary"]],
+            displacement=names,
+            cohesive_strength=float(zone["cohesive_strength"]),
+            fracture_energy=float(zone["fracture_energy"]),
+            cohesive_stiffness=50.0 * stiffness,
             thickness=solid._plane_thickness(),
-            large_deformation=solid._finite,
+            kinematics=kinematics,
         )
     for contact in getattr(solid, "_contacts", []):
         scale = surface_stiffness(solid, mesh, contact["secondary"])
         problem.add_boundary_condition(
             "mortar_contact",
-            contact["secondary"],
             variable=contact["pressure"],
-            primary_boundary=contact["primary"],
-            displacements=names,
+            primary=contact["primary"],
+            secondary=[contact["secondary"]],
+            displacement=names,
             friction_coefficient=contact["friction"],
             **({"tangential_traction": contact["traction"]} if contact["traction"] else {}),
             stiffness_scale=scale,
             thickness=solid._plane_thickness(),
-            large_deformation=solid._finite,
+            kinematics=kinematics,
         )
 
 

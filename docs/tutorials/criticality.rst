@@ -70,8 +70,8 @@ group :math:`g` is that balance without a storage, with
 
    .. literalinclude:: ../../examples/reactor_criticality.py
       :language: python
-      :start-at: reactor = dualmesh.problem(
-      :end-before: reactor.model(
+      :start-at: reactor = dualmesh.Problem(
+      :end-before: reactor.models(
       :dedent: 4
 
 2. Write one model per group, with the flux of the group as its unknown in
@@ -79,7 +79,7 @@ group :math:`g` is that balance without a storage, with
 
    .. literalinclude:: ../../examples/reactor_criticality.py
       :language: python
-      :start-at: reactor.model(
+      :start-at: reactor.models(
       :end-before: reactor.properties(
       :dedent: 4
 
@@ -143,13 +143,14 @@ mesh.
 Regions with their own cross sections
 -------------------------------------
 
-A core has regions of different materials.  With the object-level
-``general_form_PDE`` physics, you write the equations as they are printed and
-give the cross sections of each region as properties of a ``constant``
-property object on its block.  The equations use them by their names, which
+A core has regions of different materials.  With the ``general_form_PDE``
+physics of the developer layer, :class:`dualmesh.engine.Problem`, you write
+the equations as they are printed and give the cross sections of each region
+as properties of a ``constant`` property object on its block.  The equations use them by their names, which
 take the values of the region at every point.  The script ``verification/benchmarks/neutronics/run_iaea_2d_pwr.py``
 writes the two-dimensional benchmark of the International Atomic Energy
-Agency (IAEA) for a pressurized water reactor (PWR) [ANL7416]_ in this way.
+Agency (IAEA) for a pressurized water reactor (PWR) [ANL7416]_ in this way,
+on a mesh that it builds in memory with one block per region.
 It adds one property object per region, with the axial buckling in the
 removal cross sections.  In its loop over the regions, ``d1``, ``d2``,
 ``s12``, ``a1``, ``a2`` and ``nf2`` are the constants of the region in SI

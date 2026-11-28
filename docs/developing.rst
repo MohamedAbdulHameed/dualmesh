@@ -55,7 +55,7 @@ The modules of the Python package import in one direction, from the top of each 
 ``_core``, the compiled module, and ``units`` import no other module of the package.
 The package ``model`` imports these two and ``parameters``.  The package ``physics``
 imports ``model``, and ``engine`` imports ``physics``.  The package ``input`` and
-the module ``case``, which holds :class:`dualmesh.problem`, import all of them.  When a
+the module ``case``, which holds :class:`dualmesh.Problem`, import all of them.  When a
 module needs code from a module above it, move that code down a level instead of
 importing inside a function.
 
@@ -75,11 +75,12 @@ below it without changing its meaning.
    * - Input
      - The sections of a problem, in physical terms and with units.  The input
        lowers them onto the physics level.
-     - ``dualmesh.problem(mesh=...)``, ``problem.physics("heat_conduction")``,
+     - ``dualmesh.Problem({"mesh": ...})``, ``problem.physics("heat_conduction")``,
        or a case file run by ``dualmesh run``
    * - Physics
      - A set of equations with its boundary conditions, and the couplings
-       between two physics.  A physics generates objects.
+       between two physics, on :class:`dualmesh.engine.Problem`, the developer
+       layer.  A physics generates objects.
      - ``problem.add_physics("solid_mechanics", ...)``,
        ``problem.add_coupling("thermal_expansion", ...)``
    * - Object
@@ -87,7 +88,7 @@ below it without changing its meaning.
      - ``problem.add_kernel("body_force", ...)``
 
 A study of one model is a method of the model, such as
-:meth:`dualmesh.Problem.solve` or :meth:`dualmesh.Problem.solve_transient`.  A
+:meth:`dualmesh.engine.Problem.solve` or :meth:`dualmesh.engine.Problem.solve_transient`.  A
 study of many models, such as a convergence study, takes a function that builds
 and solves one model.
 
@@ -104,7 +105,7 @@ special case.
    case joined by underscores.  Proper names and abbreviations keep their
    capitals, as in ``Dirichlet``, ``Robin`` and ``beam_Timoshenko_mixed``.  The
    common abbreviations ``num``, ``max`` and ``min`` are allowed.  The same
-   quantity has the same name in every module, for example ``poissons_ratio``,
+   quantity has the same name in every module, for example ``Poisson_ratio``,
    ``time_step``, ``time_scheme`` and ``standard_deviation``.  A Python class
    follows PEP 8, as ``SolveResult`` does.
 3. **Declaration.**  Every parameter is declared once, with its type, its unit
@@ -256,11 +257,11 @@ kernel correctly`_ describes for C++:
 
 
    mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=8)
-   problem = dualmesh.Problem(mesh)
+   problem = dualmesh.engine.Problem(mesh)
    problem.add_variable("displacement")
    problem.add_kernel(large_deformation_bar(variable="displacement", axial_stiffness=1.0))
    problem.add_boundary_condition("Dirichlet", "left", variable="displacement", value=0.0)
-   problem.add_boundary_condition("Neumann", "right", variable="displacement", flux=0.2)
+   problem.add_boundary_condition("Neumann", "right", variable="displacement", inflow=0.2)
    problem.solve(report="none")
 
 ``tests/python/test_heat_transfer.py`` solves this bar and checks the tip

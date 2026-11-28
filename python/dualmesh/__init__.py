@@ -15,27 +15,36 @@ Galerkin finite element method (``method="FEM"``) for solids, or the dual mesh
 control domain method of J. N. Reddy (``"DMCDM"``) for fluids, which enforces
 the balance law over node-centred control domains of a dual mesh.
 
-A minimal example (a cooling fin governed by ``-u'' + 400 u = 0``)::
+The input of a problem is a tree of sections: the mesh, the physics, the
+properties, the conditions and the outputs.  :class:`Problem` takes the tree as a dict,
+reads it from a YAML or TOML file, or builds it call by call, one call per
+section.  A cooling fin 50 mm long, held at 593 K at its root, loses heat along
+its length to air at 293 K and by convection at its tip::
 
     import dualmesh
 
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=0.05, num_elements=5)
-    problem = dualmesh.Problem(mesh, method="dmcdm")
-    problem.add_variable("temperature")
-    problem.add_kernel("diffusion", variable="temperature")
-    problem.add_kernel("reaction", variable="temperature", coefficient=400.0)
-    problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=300.0)
-    problem.add_boundary_condition(
-        "Robin", "right", variable="temperature", transfer_coefficient=2.0
+    fin = dualmesh.Problem({"mesh": {"segment": {"length": "50 mm", "cells": 5}}})
+    fin.physics("heat_conduction")
+    fin.properties(
+        thermal_conductivity="200 W/(m*K)",
+        volumetric_heat_source="-[400 1/m^2]*[200 W/(m*K)]*(temperature - [293 K])",
     )
-    problem.solve()
-    print(problem.values("temperature"))
+    fin.boundary_conditions("left", temperature="593 K")
+    fin.boundary_conditions(
+        "right",
+        convection={"heat_transfer_coefficient": "400 W/(m^2*K)", "ambient_temperature": "293 K"},
+    )
+    solution = fin.solve()
+    print(solution.field("temperature"))
+
+The input lowers onto :class:`dualmesh.engine.Problem`, the developer layer of
+variables, kernels, boundary conditions and properties.
 """
 
 from __future__ import annotations
 
 from . import _core as _core  # the compiled extension module
-from . import adaptivity, fgm, mms, parallel, parameters, physics
+from . import adaptivity, engine, fgm, mms, parallel, parameters, physics
 from ._core import (
     ADReal,
     InputError,
@@ -62,8 +71,7 @@ from .adaptivity import (
     solve_transient_with_adaptive_refinement,
     solve_with_adaptive_refinement,
 )
-from .case import problem, table
-from .engine import Problem, SensitivityResult, SolveResult
+from .case import Problem, table
 from .expressions import Expression, ParsedFunction, parsed_function
 from .meshing import (
     generate_annulus_mesh,
@@ -91,7 +99,7 @@ from .parallel import (
     partition_mesh,
     petsc_version,
 )
-from .solution import results
+from .solution import results, solve_statistics
 from .surfaces import (
     generate_cylinder_surface_mesh,
     generate_spherical_shell_mesh,
@@ -103,8 +111,9 @@ __version__ = "0.2.0"
 
 __all__ = [
     "InputError",
-    "problem",
+    "Problem",
     "results",
+    "solve_statistics",
     "table",
     "SettableFunction",
     "ADReal",
@@ -114,7 +123,6 @@ __all__ = [
     "Mesh",
     "NodalBC",
     "Output",
-    "Problem",
     "Expression",
     "ParsedFunction",
     "PythonBoundaryCondition",
@@ -122,8 +130,6 @@ __all__ = [
     "PythonProperty",
     "PythonNodalBoundaryCondition",
     "QpContext",
-    "SensitivityResult",
-    "SolveResult",
     "Table",
     "AdaptivityResult",
     "TransientAdaptivityResult",
@@ -131,6 +137,7 @@ __all__ = [
     "adaptivity",
     "cos",
     "describe_object",
+    "engine",
     "exp",
     "fgm",
     "generate_annulus_mesh",

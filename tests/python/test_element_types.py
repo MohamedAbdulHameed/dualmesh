@@ -82,7 +82,7 @@ def patch_test_error(mesh, method):
     def exact(x, y, z, t):
         return 1.0 + 2.0 * x - 3.0 * y + 0.5 * z
 
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_boundary_condition(
@@ -160,10 +160,10 @@ def hybrid_mesh(second_type):
 def test_each_element_is_offered_to_exactly_the_methods_that_can_use_it(element_type, method):
     mesh = mesh_for(element_type)
     if method in supported[element_type]:
-        dualmesh.Problem(mesh, method=method)
+        dualmesh.engine.Problem(mesh, method=method)
     else:
         with pytest.raises(ValueError, match=f"{element_type}.*method='FEM'"):
-            dualmesh.Problem(mesh, method=method)
+            dualmesh.engine.Problem(mesh, method=method)
 
 
 # ---------------------------------------------------------------------------
@@ -198,7 +198,7 @@ def test_a_hexahedron_and_pyramid_hybrid_mesh_passes_the_patch_test(method):
 # Mesh operations
 # ---------------------------------------------------------------------------
 def total_volume(mesh):
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_variable("u")
     problem.set_values("u", numpy.ones(len(problem.node_coordinates())))
     return problem.integrate("u")
@@ -235,10 +235,10 @@ def test_prisms_and_pyramids_cannot_be_promoted_to_second_order():
 def test_control_domain_rules_refuse_elements_without_control_domains(quadrature):
     """The interface and control_domain_trapezoid rules place their points in
     the control domains of the nodes, which a serendipity element lacks."""
-    problem = dualmesh.Problem(distorted_square("Quad8", num_elements=2), method="fem")
+    problem = dualmesh.engine.Problem(distorted_square("Quad8", num_elements=2), method="fem")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
-    problem.add_kernel("body_force", variable="u", value=1.0, quadrature=quadrature)
+    problem.add_kernel("body_force", variable="u", source=1.0, quadrature=quadrature)
     problem.add_boundary_condition("Dirichlet", "left", variable="u", value=0.0)
     with pytest.raises(InputError, match="does not have"):
         problem.solve()
@@ -252,7 +252,7 @@ def test_a_quadrature_outside_the_listed_names_is_refused(quadrature):
     """The rules have one name each, matched with case, and a Gauss rule writes out its points
     per direction from gauss1 to gauss20."""
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=2)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_variable("u")
     with pytest.raises(InputError, match="Unknown quadrature"):
         problem.add_kernel("diffusion", variable="u", quadrature=quadrature)
@@ -264,10 +264,10 @@ def test_interface_rule_under_FEM_weights_each_node_by_its_shape_function():
     finite element method the interface rule weights its point by the integral
     of the shape function, so linear elements keep the nodal values exact."""
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=8)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
-    problem.add_kernel("body_force", variable="u", value=2.0, quadrature="interface")
+    problem.add_kernel("body_force", variable="u", source=2.0, quadrature="interface")
     problem.add_boundary_condition("Dirichlet", "left", variable="u", value=0.0)
     problem.add_boundary_condition("Dirichlet", "right", variable="u", value=0.0)
     problem.solve()
@@ -277,7 +277,7 @@ def test_interface_rule_under_FEM_weights_each_node_by_its_shape_function():
 
 def _node_measures(mesh, method, coordinates):
     """The node measures of the nodal (lumped) rule of a diffusion problem on the mesh."""
-    problem = dualmesh.Problem(mesh, method=method, coordinates=coordinates)
+    problem = dualmesh.engine.Problem(mesh, method=method, coordinate_system=coordinates)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     return problem.node_coordinates(), problem.node_measures()

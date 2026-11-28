@@ -86,6 +86,9 @@ public:
 
 protected:
   int coupledVariable(Problem & problem, const std::string & param) const;
+  /// Whether the object applies the factor of 'property_factors' named @p name itself, to a
+  /// quantity that it does not declare as a property (the creep rate of a stress object).
+  virtual bool appliesFactorItself(const std::string & /*name*/) const { return false; }
   std::set<int> _blocks;
   int _state_offset = 0;
   /// (storage offset, components, factor) of each scaled property.

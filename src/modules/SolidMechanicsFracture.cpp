@@ -121,8 +121,8 @@ crackTipIntegrals(Problem & problem,
                   double angle,
                   double inner_radius,
                   double outer_radius,
-                  double youngs_modulus,
-                  double poissons_ratio,
+                  double E,
+                  double nu,
                   bool plane_strain)
 {
   // The domain integrals of a crack tip in two dimensions, in the axes of the crack (x1 along
@@ -141,11 +141,9 @@ crackTipIntegrals(Problem & problem,
             uy = problem.variableIndex(displacements.at(1));
   const int stress = problem.propertyRegistry().id("stress"),
             strain = problem.propertyRegistry().id("strain");
-  const double mu = youngs_modulus / (2.0 * (1.0 + poissons_ratio));
-  const double kappa =
-      plane_strain ? 3.0 - 4.0 * poissons_ratio : (3.0 - poissons_ratio) / (1.0 + poissons_ratio);
-  const double plane =
-      plane_strain ? youngs_modulus / (1.0 - poissons_ratio * poissons_ratio) : youngs_modulus;
+  const double mu = E / (2.0 * (1.0 + nu));
+  const double kappa = plane_strain ? 3.0 - 4.0 * nu : (3.0 - nu) / (1.0 + nu);
+  const double plane = plane_strain ? E / (1.0 - nu * nu) : E;
   const WilliamsField williams{mu, kappa};
   const double c = std::cos(angle), sn = std::sin(angle);
   QuadratureSpec rule;

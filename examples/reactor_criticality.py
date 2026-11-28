@@ -39,17 +39,17 @@ flux_unit = {"unit": "1/(m^2*s)"}
 
 def core(cells: int = 40):
     """The bare square core on cells by cells squares."""
-    reactor = dualmesh.problem(
-        mesh={"rectangle": {"size": [f"{side} m", f"{side} m"], "cells": [cells, cells]}}
+    reactor = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": [f"{side} m", f"{side} m"], "cells": [cells, cells]}}}
     )
-    reactor.model(
+    reactor.models(
         "fast_group",
         unknown={"fast_flux": flux_unit},
         flux="-fast_diffusion_coefficient*grad(fast_flux)",
         source="-(fast_absorption + fast_to_thermal_scattering)*fast_flux"
         " + eigenvalue*thermal_fission_production*thermal_flux",
     )
-    reactor.model(
+    reactor.models(
         "thermal_group",
         unknown={"thermal_flux": flux_unit},
         flux="-thermal_diffusion_coefficient*grad(thermal_flux)",

@@ -85,7 +85,7 @@ subtractDeviatoricStress(std::array<ADReal, 6> & sigma,
 /// @p x, safeguarded by bisection: a Newton step that leaves the bracket is replaced by its
 /// midpoint.  f(x, slope) returns f at x and sets @p slope to its derivative there.  @p increasing
 /// tells whether f rises or falls through the root.  The iteration stops after the step on which
-/// converged(next, x, lo, hi) holds, with next the new iterate, or after @p max_iterations steps.
+/// converged(next, x, lo, hi) holds, with next the new iterate, or after @p maximum_iterations steps.
 template <typename Function, typename Converged>
 double
 safeguardedNewton(const Function & f,
@@ -93,10 +93,10 @@ safeguardedNewton(const Function & f,
                   double x,
                   double lo,
                   double hi,
-                  int max_iterations,
+                  int maximum_iterations,
                   const Converged & converged)
 {
-  for (int it = 0; it < max_iterations; ++it)
+  for (int it = 0; it < maximum_iterations; ++it)
   {
     double slope = 0.0;
     const double fx = f(x, slope);

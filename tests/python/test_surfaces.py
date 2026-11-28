@@ -15,13 +15,14 @@ import numpy
 import pytest
 from dualmesh._core import InputError
 from dualmesh.surfaces import _corner_angles
+from helpers import on_mesh
 
 rotation = numpy.array(
     [[math.cos(0.4), 0, math.sin(0.4)], [0, 1, 0], [-math.sin(0.4), 0, math.cos(0.4)]]
 ) @ numpy.array([[1, 0, 0], [0, math.cos(1.1), -math.sin(1.1)], [0, math.sin(1.1), math.cos(1.1)]])
 
 
-def heat_on_rectangle(tilted, method, element_type):
+def heat_on_rectangle(tilted, method, element_type, folder):
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0,
         x_max=2,
@@ -37,27 +38,26 @@ def heat_on_rectangle(tilted, method, element_type):
         )
         mesh.space_dimension = 3
         mesh.fix_orientation()
-    problem = dualmesh.Problem(mesh, method=method)
-    heat = problem.add_physics(
-        "heat_conduction", thermal_conductivity=3.0, heat_source=10.0, initial_condition=0.0
-    )
-    heat.add_boundary_condition("temperature = 1", boundary="left")
-    heat.add_boundary_condition("heat_flux = 5*(temperature - 0.5)", boundary="top")
-    heat.add_boundary_condition("heat_flux = -2", boundary="right")
-    problem.solve()
-    return problem.values("temperature")
+    plate = on_mesh(mesh, folder / f"{'tilted' if tilted else 'flat'}.msh", method=method)
+    plate.physics("heat_conduction")
+    plate.properties(thermal_conductivity="3 W/(m*K)", volumetric_heat_source="10 W/m^3")
+    plate.initial_conditions(temperature="0 K")  # The start of Newton's method
+    plate.boundary_conditions("left", temperature="1 K")
+    plate.boundary_conditions("top", heat_flux="5*(temperature - 0.5)")
+    plate.boundary_conditions("right", heat_flux="-2 W/m^2")
+    return plate.solve(report="none").field("temperature")[:, 0]
 
 
 @pytest.mark.parametrize(
     "method,element_type",
-    [("fem", "Quad4"), ("fem", "Tri3"), ("fem", "Quad9"), ("dmcdm", "Quad4"), ("dmcdm", "Tri3")],
+    [("FEM", "Quad4"), ("FEM", "Tri3"), ("FEM", "Quad9"), ("DMCDM", "Quad4"), ("DMCDM", "Tri3")],
 )
-def test_a_tilted_plane_in_space_gives_the_flat_solution(method, element_type):
+def test_a_tilted_plane_in_space_gives_the_flat_solution(method, element_type, tmp_path):
     # Conduction with a source, a fixed edge, a convective edge and a flux
     # edge: the mapping, the area element and the edge conormal of a surface
     # in space must reproduce the flat problem to round-off.
-    flat = heat_on_rectangle(False, method, element_type)
-    tilted = heat_on_rectangle(True, method, element_type)
+    flat = heat_on_rectangle(False, method, element_type, tmp_path)
+    tilted = heat_on_rectangle(True, method, element_type, tmp_path)
     assert numpy.abs(tilted - flat).max() < 1e-12 * numpy.abs(flat).max()
 
 
@@ -98,7 +98,7 @@ def test_a_spherical_harmonic_solves_Laplace_beltrami_at_second_order(method):
         X, Q = cubed_sphere(N)
         mesh = dualmesh.mesh_from_arrays(X, Q, element_type="Quad4")
         assert mesh.space_dimension == 3
-        problem = dualmesh.Problem(mesh, method=method)
+        problem = dualmesh.engine.Problem(mesh, method=method)
         problem.add_physics("general_form_PDE", variables="u", equations="-laplacian(u) + u = 3*z")
         problem.solve()
         errors.append(numpy.abs(problem.values("u") - X[:, 2]).max())
@@ -345,8 +345,8 @@ def test_surfaces_are_refused_where_they_do_not_make_sense():
         dualmesh.generate_spherical_shell_mesh(radius=1.0, num_elements=[8, 12])
     mesh = dualmesh.generate_spherical_shell_mesh(radius=1.0, num_elements=[8, 16])
     with pytest.raises(InputError, match="give formulation='shell'"):
-        dualmesh.Problem(mesh).add_physics(
-            "solid_mechanics", youngs_modulus=1.0, poissons_ratio=0.3
+        dualmesh.engine.Problem(mesh).add_physics(
+            "solid_mechanics", Young_modulus=1.0, Poisson_ratio=0.3
         )
 
 
@@ -356,7 +356,7 @@ def test_a_distributed_surface_problem_gives_the_serial_answer():
     mesh = dualmesh.generate_spherical_shell_mesh(radius=1.0, num_elements=[8, 16])
 
     def solve(distributed):
-        problem = dualmesh.Problem(mesh, method="fem", distributed=distributed)
+        problem = dualmesh.engine.Problem(mesh, method="fem", distributed=distributed)
         problem.add_physics("general_form_PDE", variables="u", equations="-laplacian(u) + u = 3*z")
         problem.solve()
         return problem

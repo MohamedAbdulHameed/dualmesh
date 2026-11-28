@@ -40,12 +40,6 @@ namespace petsc
 using Vector = Eigen::VectorXd;
 using SparseMatrix = Eigen::SparseMatrix<double>;
 
-/// The orthogonalization of the GMRES methods that the code chooses: classical Gram-Schmidt with a
-/// second pass wherever the first loses orthogonality.  A single pass loses it as the residual
-/// nears the tolerance 1e-12, and the iteration then stalls on rounding errors.
-inline constexpr const char * gmresOrthogonalization =
-    "-ksp_gmres_cgs_refinement_type refine_ifneeded";
-
 /// The options of GMRES with one V-cycle of algebraic multigrid, preconditioned from the right so
 /// that it measures the true residual (the equations of a coupled problem differ in scale by many
 /// orders of magnitude, and a preconditioner that fails without an error would otherwise report
@@ -69,6 +63,19 @@ void check(int code, const char * what);
 /// Finalize PETSc if this library initialized it.  Must run before MPI is
 /// finalized; Communicator::finalize() calls it.
 void finalize();
+
+/// Start a new record of the options of PETSc_options that the solvers take and read.  A study
+/// calls it when it starts, so that a study that ended in an error leaves nothing behind.  Not
+/// collective.
+void clearUnreadOptions();
+/// The options of PETSc_options, without their leading dash, that the user gave a solver since the
+/// last record began and that no solver read, which therefore changed nothing, and a new record.
+/// Collective over the processes when a solver of the record spans them.
+std::vector<std::string> unreadOptions();
+/// Refuse, with an InputError that names them, the options that unreadOptions gives, and start a
+/// new record.  A study calls it when it ends, and a transient run after its first accepted step.
+/// Collective as unreadOptions is.
+void refuseUnreadOptions();
 
 struct Result
 {
@@ -124,7 +131,7 @@ struct Settings
   /// PETSc option string; empty selects the default described above.
   std::string options;
   double relative_tolerance = 1e-12;
-  int max_iterations = 5000;
+  int maximum_iterations = 5000;
   /// Degrees of freedom per node (the number of variables), which the
   /// dualmesh numbering interlaces.  It is given to PETSc as the matrix block
   /// size, which the block-aware parts of algebraic multigrid use.
@@ -233,12 +240,12 @@ struct NonlinearProblem
 
 struct NonlinearSettings
 {
-  int max_iterations = 50;
+  int maximum_iterations = 50;
   /// Backtracking on the scaled norm of the residual: the first of the step lengths 1, 1/2, 1/4,
-  /// ... (at most max_line_search_steps halvings) at which it falls to (1 - 1e-4 a) of its value.
+  /// ... (at most maximum_line_search_steps halvings) at which it falls to (1 - 1e-4 a) of its value.
   /// Otherwise the full step.
   bool line_search = false;
-  int max_line_search_steps = 10;
+  int maximum_line_search_steps = 10;
   /// Without the line search: the weight gamma of the last iterate in each new one,
   /// U^{r+1} = U^r + (1 - gamma) dU, from the second step on (the relaxation of direct iteration).
   /// With line_search, 1 - gamma is the first trial of the backtracking.

@@ -23,7 +23,7 @@ from dualmesh import units
 # ---------------------------------------------------------------------------
 def test_unknown_parameter_is_reported_with_the_accepted_names():
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=2)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("u")
     with pytest.raises(ValueError, match="Unknown parameter 'conductivity'"):
         problem.add_kernel("diffusion", variable="u", conductivity=1.0)
@@ -31,7 +31,7 @@ def test_unknown_parameter_is_reported_with_the_accepted_names():
 
 def test_missing_required_parameter_is_reported():
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=2)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("u")
     with pytest.raises(ValueError, match="Missing required parameter 'variable'"):
         problem.add_kernel("diffusion")
@@ -39,7 +39,7 @@ def test_missing_required_parameter_is_reported():
 
 def test_unknown_variable_and_boundary_are_reported():
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=2)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     with pytest.raises(ValueError, match="the mesh has no boundary 'norht'"):
@@ -65,7 +65,7 @@ def test_blocks_allow_different_materials_in_one_mesh():
     layered.add_nodeset("left", [0])
     layered.add_nodeset("right", [layered.num_nodes - 1])
 
-    problem = dualmesh.Problem(layered, method="DMCDM")
+    problem = dualmesh.engine.Problem(layered, method="DMCDM")
     problem.add_variable("temperature")
     problem.add_kernel(
         "diffusion",
@@ -92,10 +92,10 @@ def test_blocks_allow_different_materials_in_one_mesh():
 def test_point_source_and_reaction_balance():
     """A point heat source in a bar leaves through the two fixed ends."""
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=10)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature")
-    problem.add_point_source(variable="temperature", value=2.0, points=[0.5])
+    problem.add_point_source(variable="temperature", source=2.0, points=[0.5])
     problem.add_boundary_condition(
         "Dirichlet",
         ["left", "right"],
@@ -112,7 +112,7 @@ def test_point_source_and_reaction_balance():
 
 def test_radiative_boundary_condition_is_nonlinear_and_converges():
     mesh = dualmesh.generate_line_mesh(start=0.0, end=0.1, num_elements=10)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("temperature", initial_condition=1000.0)
     problem.add_kernel("diffusion", variable="temperature", diffusivity=20.0)
     problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=1000.0)
@@ -122,7 +122,7 @@ def test_radiative_boundary_condition_is_nonlinear_and_converges():
         "Neumann",
         "right",
         variable="temperature",
-        flux=f"-{sigma!r}*0.8*(temperature^4 - 300^4)",
+        inflow=f"-{sigma!r}*0.8*(temperature^4 - 300^4)",
     )
     result = problem.solve()
     assert result.converged
@@ -138,10 +138,10 @@ def test_spherical_coordinates_reproduce_the_analytical_solution():
     """Conduction in a sphere with uniform generation: T = T0 + g (R^2 - r^2) / (6k)."""
     radius, conductivity, generation, surface = 0.2, 5.0, 1.0e5, 50.0
     mesh = dualmesh.generate_line_mesh(start=0.0, end=radius, num_elements=20)
-    problem = dualmesh.Problem(mesh, method="DMCDM", coordinates="spherical")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM", coordinate_system="spherical")
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature", diffusivity=conductivity)
-    problem.add_kernel("body_force", variable="temperature", value=generation)
+    problem.add_kernel("body_force", variable="temperature", source=generation)
     problem.add_boundary_condition(
         "Dirichlet",
         "right",
@@ -169,7 +169,7 @@ def test_three_dimensional_conduction_and_elasticity():
         num_y_elements=3,
         num_z_elements=3,
     )
-    conduction = dualmesh.Problem(mesh, method="DMCDM")
+    conduction = dualmesh.engine.Problem(mesh, method="DMCDM")
     conduction.add_variable("temperature")
     conduction.add_kernel("diffusion", variable="temperature", diffusivity=2.0)
     conduction.add_boundary_condition("Dirichlet", "left", variable="temperature", value=100.0)
@@ -181,27 +181,27 @@ def test_three_dimensional_conduction_and_elasticity():
     # And the heat flow is k A dT/dx = 2 * 0.25 * 100 / 1
     assert -conduction.boundary_flux("temperature", "left") == pytest.approx(50.0, rel=1e-9)
 
-    bar = dualmesh.Problem(mesh, method="DMCDM")
+    bar = dualmesh.engine.Problem(mesh, method="DMCDM")
     bar.add_physics(
         "solid_mechanics",
-        youngs_modulus=1000.0,
-        poissons_ratio=0.3,
+        Young_modulus=1000.0,
+        Poisson_ratio=0.3,
         formulation="three_dimensional",
     )
-    bar.add_boundary_condition("Dirichlet", "left", variable="disp_x", value=0.0)
-    bar.add_boundary_condition("Dirichlet", "bottom", variable="disp_y", value=0.0)
-    bar.add_boundary_condition("Dirichlet", "back", variable="disp_z", value=0.0)
-    bar.add_boundary_condition("traction", "right", variable="disp_x", traction=10.0)
+    bar.add_boundary_condition("Dirichlet", "left", variable="displacement_x", value=0.0)
+    bar.add_boundary_condition("Dirichlet", "bottom", variable="displacement_y", value=0.0)
+    bar.add_boundary_condition("Dirichlet", "back", variable="displacement_z", value=0.0)
+    bar.add_boundary_condition("traction", "right", variable="displacement_x", value=10.0)
     bar.solve()
     # Uniaxial tension: u(L) = sigma L / E, and the lateral strain is -nu times it
-    assert bar.values("disp_x").max() == pytest.approx(10.0 * 1.0 / 1000.0, rel=1e-9)
-    assert bar.values("disp_y").min() == pytest.approx(-0.3 * 10.0 / 1000.0 * 0.5, rel=1e-9)
+    assert bar.values("displacement_x").max() == pytest.approx(10.0 * 1.0 / 1000.0, rel=1e-9)
+    assert bar.values("displacement_y").min() == pytest.approx(-0.3 * 10.0 / 1000.0 * 0.5, rel=1e-9)
 
 
 def test_transient_conduction_against_the_Fourier_series():
     length, diffusivity, end_time = 1.0, 1.0, 0.05
     mesh = dualmesh.generate_line_mesh(start=0.0, end=length, num_elements=40)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("temperature", initial_condition=1.0)
     problem.add_kernel("diffusion", variable="temperature", diffusivity=diffusivity)
     problem.add_kernel("time_derivative", variable="temperature")
@@ -242,11 +242,9 @@ def test_anisotropic_diffusion_with_a_rotated_tensor_keeps_its_linear_field(meth
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=1.0, y_min=0.0, y_max=1.0, num_x_elements=4, num_y_elements=4
     )
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
-    problem.add_kernel(
-        "anisotropic_diffusion", variable="u", diffusivity_tensor=[kxx, kxy, kxy, kyy]
-    )
+    problem.add_kernel("anisotropic_diffusion", variable="u", diffusivity=[kxx, kxy, kxy, kyy])
     problem.add_boundary_condition(
         "Dirichlet", ["left", "right"], variable="u", value=f"x + ({slope!r})*y"
     )
@@ -267,7 +265,7 @@ def test_coupled_force_drives_one_equation_by_another_variable(method):
     is the total source $\int_0^1 c v dx = c/2$."""
     coefficient = 3.0
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=8)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_variable("v")
     problem.add_kernel("diffusion", variable="v")
@@ -290,11 +288,11 @@ def test_point_Dirichlet_holds_the_node_nearest_to_its_point():
     interpolated at $x_p$ itself would give $C = g - 0.52 q$."""
     inflow, held = 2.0, 5.0
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=10)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
-    problem.add_boundary_condition("Neumann", "right", variable="u", flux=inflow)
-    problem.add_boundary_condition("Neumann", "left", variable="u", flux=-inflow)
+    problem.add_boundary_condition("Neumann", "right", variable="u", inflow=inflow)
+    problem.add_boundary_condition("Neumann", "left", variable="u", inflow=-inflow)
     problem.add_boundary_condition("point_Dirichlet", variable="u", point=[0.52], value=held)
     problem.solve()
     x = numpy.asarray(mesh.points())[:, 0]
@@ -308,13 +306,13 @@ def test_property_scaling_multiplies_a_property_computed_before_it():
     be $1.5 x$ without the scaling."""
     conductivity, factor, inflow = 2.0, 1.5, 3.0
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=4)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("temperature")
     problem.add_property("constant", properties={"thermal_conductivity": conductivity})
     problem.add_property("property_scaling", property_factors={"thermal_conductivity": factor})
     problem.add_kernel("diffusion", variable="temperature", diffusivity="thermal_conductivity")
     problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=0.0)
-    problem.add_boundary_condition("Neumann", "right", variable="temperature", flux=inflow)
+    problem.add_boundary_condition("Neumann", "right", variable="temperature", inflow=inflow)
     problem.solve()
     x = numpy.asarray(mesh.points())[:, 0]
     exact = inflow * x / (conductivity * factor)
@@ -363,11 +361,11 @@ def _three_dimensional_problem(method, n=8):
         num_z_elements=n,
         element_type="Tet4",
     )
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u", diffusivity="1 + x*y")
     problem.add_kernel("advection", variable="u", velocity=[1.0, 0.5, 0.0])
-    problem.add_kernel("body_force", variable="u", value="sin(pi*x)*z")
+    problem.add_kernel("body_force", variable="u", source="sin(pi*x)*z")
     problem.add_boundary_condition(
         "Dirichlet",
         list(mesh.sideset_names()),
@@ -379,7 +377,7 @@ def _three_dimensional_problem(method, n=8):
 
 @pytest.mark.parametrize("method", ["fem", "dmcdm"])
 @pytest.mark.parametrize(
-    "petsc_options",
+    "PETSc_options",
     [
         None,
         "-ksp_type bcgs -pc_type ilu",
@@ -388,28 +386,28 @@ def _three_dimensional_problem(method, n=8):
         "-ksp_type gmres -pc_type jacobi -ksp_max_it 20000",
     ],
 )
-def test_the_iterative_solvers_agree_with_the_direct_solver(method, petsc_options):
+def test_the_iterative_solvers_agree_with_the_direct_solver(method, PETSc_options):
     """Every combination reaches the direct solution to the linear tolerance,
     on a nonsymmetric system (advection) of each discretisation."""
     direct = _three_dimensional_problem(method)
-    direct.solve(petsc_options="-ksp_type preonly -pc_type lu")
+    direct.solve(PETSc_options="-ksp_type preonly -pc_type lu")
     iterative = _three_dimensional_problem(method)
-    result = iterative.solve(petsc_options=petsc_options)
+    result = iterative.solve(PETSc_options=PETSc_options)
     assert numpy.allclose(iterative.values("u"), direct.values("u"), rtol=0, atol=1e-9)
-    assert result.linear_iterations > 0 or petsc_options is None
+    assert result.linear_iterations > 0 or PETSc_options is None
 
 
 def test_divergence_is_reported():
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=10)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("u", initial_condition=1.0)
     problem.add_kernel("diffusion", variable="u")
     # An exponentially growing source with no solution nearby
     problem.add_kernel(exponential_source(variable="u", magnitude=1.0e8, rate=-5.0))
     problem.add_boundary_condition("Dirichlet", ["left", "right"], variable="u", value=0.0)
     with pytest.raises(RuntimeError, match="did not converge"):
-        problem.solve(max_iterations=3)
-    result = problem.solve(max_iterations=3, error_on_divergence=False)
+        problem.solve(maximum_iterations=3)
+    result = problem.solve(maximum_iterations=3, error_on_divergence=False)
     assert not result.converged
 
 
@@ -425,12 +423,12 @@ def test_a_python_callable_parameter_forces_serial_assembly():
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=1.0, y_min=0.0, y_max=1.0, num_x_elements=30, num_y_elements=30
     )
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     assert problem.thread_safe  # Nothing from Python yet
 
-    problem.add_kernel("body_force", variable="u", value=lambda x, y, z, t: x + y)
+    problem.add_kernel("body_force", variable="u", source=lambda x, y, z, t: x + y)
     assert not problem.thread_safe
     problem.set_num_threads(2)
     assert problem.effective_threads() == 1

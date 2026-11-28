@@ -2,7 +2,7 @@
 #include "dualmesh/parallel/DistributedProblem.h"
 
 #include "dualmesh/base/Checkpoint.h"
-#include "dualmesh/base/Console.h"
+#include "dualmesh/core/Console.h"
 #include "dualmesh/linalg/PetscSolver.h"
 #include "dualmesh/parallel/Partition.h"
 

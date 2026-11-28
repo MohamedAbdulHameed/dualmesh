@@ -9,38 +9,48 @@ import pytest
 
 E, nu = 2e9, 0.3
 g_long = E / (2 * (1 + nu))
-branches = [[1e9, 0.1], [5e8, 2.0]]
+shear_moduli, shear_times = [1e9, 5e8], [0.1, 2.0]
+branches = {
+    "viscous_shear_moduli": [f"{value} Pa" for value in shear_moduli],
+    "viscous_shear_times": [f"{value} s" for value in shear_times],
+}
+sides = ("left", "right", "bottom", "top", "back", "front")
+centre = ["0.5 m"] * 3
 
 
-def sheared_cube(gamma, **solid):
-    """A unit cube whose every face is held at the simple shear u_x = gamma y."""
-    mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 1, 1, 1)
-    problem = dualmesh.Problem(mesh)
-    body = problem.add_physics("solid_mechanics", youngs_modulus=E, poissons_ratio=nu, **solid)
-    sides = list(mesh.sideset_names())
-    body.add_boundary_condition(f"disp_x = {gamma}*y", boundary=sides)
-    body.add_boundary_condition("disp_y = 0", boundary=sides)
-    body.add_boundary_condition("disp_z = 0", boundary=sides)
-    return problem, body
+def sheared_cube(shear: str, **properties):
+    """A unit cube on one cell whose every face is held at the simple shear u_x = shear y, with
+    the shear stress at its centre as the postprocessor shear."""
+    body = dualmesh.Problem({"mesh": {"box": {"size": ["1 m"] * 3, "cells": [1, 1, 1]}}})
+    body.physics("solid_mechanics")
+    body.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu, **properties)
+    for side in sides:
+        body.boundary_conditions(
+            side, displacement_x=f"{shear}*y", displacement_y="0 m", displacement_z="0 m"
+        )
+    body.postprocessors("shear", value="stress_xy", point=centre)
+    return body
+
+
+def after_start(solution, *names):
+    """The rows of the postprocessors after the time 0 s, each as (t, values...)."""
+    columns = [solution.postprocessor(name) for name in names]
+    return [row for row in zip(solution.output_times, *columns) if row[0] > 0]
 
 
 def test_a_held_shear_relaxes_as_the_Prony_series():
     """A shear strain reached over the first step and then held: each branch carries
     G_i gamma (tau_i / dt)(1 - exp(-dt / tau_i)) exp(-(t - dt) / tau_i), the exact response of
-    the ramp, so the update is exact at any step."""
+    the ramp, so the update is exact at any step. The run is quasi-static."""
     gamma, dt = 1e-3, 0.05
-    problem, _ = sheared_cube(f"{gamma}*min(t/{dt}, 1)", viscoelasticity={"shear": branches})
-    shear, times = [], []
-    problem.set_time_step_callback(
-        lambda t, core: (
-            times.append(t),
-            shear.append(problem.property_at_centroids("stress")[0][5]),
-        )
-    )
-    problem.solve_transient(end_time=1.0, time_step=dt, time_stepper="fixed", report="none")
-    for t, s in zip(times, shear):
+    body = sheared_cube(f"{gamma}*min(time/[{dt} s], 1)", **branches)
+    body.physics("solid_mechanics", inertia="neglected")
+    body.time(end_time="1 s", time_step=f"{dt} s", step_control={"by": "fixed"})
+    rows = after_start(body.solve(report="none"), "shear")
+    assert rows
+    for t, s in rows:
         expected = g_long * gamma
-        for G, tau in branches:
+        for G, tau in zip(shear_moduli, shear_times):
             expected += (
                 G * gamma * (tau / dt) * (-numpy.expm1(-dt / tau)) * numpy.exp(-(t - dt) / tau)
             )
@@ -48,38 +58,43 @@ def test_a_held_shear_relaxes_as_the_Prony_series():
 
 
 def test_a_steady_solve_takes_the_long_term_moduli():
-    problem, _ = sheared_cube(1e-3, viscoelasticity={"shear": branches, "bulk": [[1e9, 0.5]]})
-    problem.solve(report="none")
-    assert problem.property_at_centroids("stress")[0][5] == pytest.approx(g_long * 1e-3, rel=1e-12)
+    body = sheared_cube(
+        "1e-3",
+        **branches,
+        viscous_bulk_moduli=["1 GPa"],
+        viscous_bulk_times=["0.5 s"],
+    )
+    shear = body.solve(report="none").postprocessor("shear")[-1]
+    assert shear == pytest.approx(g_long * 1e-3, rel=1e-12)
 
 
 def test_a_bulk_branch_relaxes_the_pressure():
     """A uniform dilatation theta held after the first step: the mean stress is K_long theta plus
-    the relaxing bulk branch, K_1 theta (tau / dt)(1 - exp(-dt/tau)) exp(-(t - dt)/tau)."""
+    the relaxing bulk branch, K_1 theta (tau / dt)(1 - exp(-dt/tau)) exp(-(t - dt)/tau). The run
+    is quasi-static."""
     theta, dt, k1, tau = 3e-3, 0.1, 1e9, 0.5
-    mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 1, 1, 1)
-    problem = dualmesh.Problem(mesh)
-    body = problem.add_physics(
-        "solid_mechanics",
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        viscoelasticity={"bulk": [[k1, tau]]},
+    body = dualmesh.Problem({"mesh": {"box": {"size": ["1 m"] * 3, "cells": [1, 1, 1]}}})
+    body.physics("solid_mechanics", inertia="neglected")
+    body.properties(
+        Young_modulus=f"{E} Pa",
+        Poisson_ratio=nu,
+        viscous_bulk_moduli=[f"{k1} Pa"],
+        viscous_bulk_times=[f"{tau} s"],
     )
-    sides = list(mesh.sideset_names())
-    ramp = f"min(t/{dt}, 1)"
-    for name, c in (("disp_x", "x"), ("disp_y", "y"), ("disp_z", "z")):
-        body.add_boundary_condition(f"{name} = {theta / 3}*{ramp}*{c}", boundary=sides)
-    mean, times = [], []
-    problem.set_time_step_callback(
-        lambda t, core: (
-            times.append(t),
-            mean.append(numpy.mean(problem.property_at_centroids("stress")[0][:3])),
+    ramp = f"min(time/[{dt} s], 1)"
+    for side in sides:
+        body.boundary_conditions(
+            side,
+            **{f"displacement_{c}": f"{theta / 3}*{ramp}*{c}" for c in "xyz"},
         )
-    )
-    problem.solve_transient(end_time=1.0, time_step=dt, time_stepper="fixed", report="none")
+    for component in ("xx", "yy", "zz"):
+        body.postprocessors(component, value=f"stress_{component}", point=centre)
+    body.time(end_time="1 s", time_step=f"{dt} s", step_control={"by": "fixed"})
+    rows = after_start(body.solve(report="none"), "xx", "yy", "zz")
+    assert rows
     K_long = E / (3 * (1 - 2 * nu))
-    for t, m in zip(times, mean):
+    for t, *normal in rows:
         expected = K_long * theta + k1 * theta * (tau / dt) * (-numpy.expm1(-dt / tau)) * numpy.exp(
             -(t - dt) / tau
         )
-        assert m == pytest.approx(expected, rel=1e-10)
+        assert numpy.mean(normal) == pytest.approx(expected, rel=1e-10)

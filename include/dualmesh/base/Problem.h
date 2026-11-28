@@ -61,10 +61,10 @@ struct Variable
 
 struct SolverOptions
 {
-  /// "newton" (exact AD Jacobian), "picard" (direct iteration with lagged
-  /// coefficients), or "linear" (one linear solve; for linear problems).
-  std::string nonlinear_solver = "newton";
-  int max_iterations = 50;
+  /// "Newton" (exact AD Jacobian), "Picard" (direct iteration with lagged
+  /// coefficients), or "linear" (one linear solve, for linear problems).
+  std::string nonlinear_solver = "Newton";
+  int maximum_iterations = 50;
   /// Converged when the residual of every equation (the unknowns of one variable) is at most
   /// relative_tolerance times its reference residual, the size of the terms of that equation
   /// (AssemblyOptions::reference), or at the round-off level of its rows: a test with no unit,
@@ -75,13 +75,13 @@ struct SolverOptions
   double relaxation = 0.0;
   /// Newton only: "none" takes the full Newton step; "backtracking" halves
   /// the step until the residual norm falls, ||R(U + a dU)|| <= (1 - 1e-4 a)
-  /// ||R(U)||, at most max_line_search_steps times (the Armijo condition on
+  /// ||R(U)||, at most maximum_line_search_steps times (the Armijo condition on
   /// the residual norm).  It costs one residual assembly per trial.
   /// "automatic", the default, is backtracking when a kernel needs it
   /// (AdvectiveKernel::needsLineSearch, the limiter of an advection scheme, on whose
   /// kinks the full step can cycle), and none otherwise.
   std::string line_search = "automatic";
-  int max_line_search_steps = 10;
+  int maximum_line_search_steps = 10;
   /// Relative tolerance of the Krylov solvers, ||b - A x|| <= tol ||b||, for a linear solver that
   /// the user chose, for nonlinear_solver "linear" and for the linear solves outside Newton's
   /// method.  The automatic iterative solvers of Newton's method take the tolerance of Eisenstat
@@ -95,7 +95,7 @@ struct SolverOptions
   /// smoothed aggregation with the rigid body modes of a solid, the split by physics of coupled
   /// physics, BoomerAMG for the rest), with the direct factorisation as the fallback.  The options
   /// "-dualmesh_schur lsc|pcd|pressure_mass" and "-dualmesh_split physics" choose a split.
-  std::string petsc_options;
+  std::string PETSc_options;
   bool verbose = false;
   /// Throw if the nonlinear iteration does not converge.
   bool error_on_divergence = true;
@@ -106,14 +106,16 @@ struct TransientOptions
   double start_time = 0.0;
   double end_time = 1.0;
   /// The time step, or the first time step when the step size adapts.
-  double dt = 0.1;
-  /// 0 = forward (explicit) Euler, 0.5 = Crank-Nicolson, 1 = backward Euler.
-  double theta = 1.0;
-  /// The scheme of an equation with a second time derivative (StorageKernel::isSecondOrder):
-  /// "generalized_alpha" (Chung and Hulbert 1993) with the spectral radius rho_infinity at
-  /// infinite frequency, or "Newmark" (the average acceleration rule, without numerical
-  /// damping).  The first-order equations of the same problem take theta = 1 - alpha_f.
-  std::string second_order_scheme = "generalized_alpha";
+  double time_step = 0.1;
+  /// The time scheme.  A problem of first-order equations takes a member of the theta method,
+  /// which weights the steady terms by theta at the new time: "backward_Euler" (theta = 1),
+  /// "Crank-Nicolson" (theta = 1/2) or "forward_Euler" (theta = 0, explicit).  A problem with a
+  /// second time derivative (StorageKernel::isSecondOrder) takes "generalized_alpha" (Chung and
+  /// Hulbert 1993) with the spectral radius rho_infinity at infinite frequency, or "Newmark" (the
+  /// average acceleration rule, without numerical damping), and its first-order equations take
+  /// theta = 1 - alpha_f.  Empty, the default: backward_Euler, or generalized_alpha for a problem
+  /// with a second time derivative.
+  std::string time_scheme;
   double spectral_radius = 0.75;
   /// The times at which the output callback (Problem::setOutputCallback) is called, in
   /// increasing order.  The steps land on these times.  Empty: no call.
@@ -143,42 +145,45 @@ struct TransientOptions
   /// exceeds `error_tolerance` is thrown away and retried with a smaller step.  An accepted step
   /// is followed by the largest step the estimate says will still meet the tolerance.
   ///
-  /// "fixed" keeps `dt` throughout, except that the last step is shortened to
+  /// "fixed" keeps `time_step` throughout, except that the last step is shortened to
   /// land exactly on `end_time`.
   ///
-  /// "iteration" watches the nonlinear solver instead: a step that converged
-  /// in fewer than `optimal_iterations - iteration_window` iterations is
+  /// "iterations" watches the nonlinear solver instead: a step that converged
+  /// in fewer than `target_iterations - iteration_window` iterations is
   /// followed by a larger one, a step that needed more than
-  /// `optimal_iterations + iteration_window` by a smaller one, and a step that
+  /// `target_iterations + iteration_window` by a smaller one, and a step that
   /// did not converge at all is thrown away and retried.  It costs nothing
   /// beyond the solve itself and is the right choice when the difficulty is
   /// the nonlinearity rather than the accuracy.
-  std::string time_stepper = "error";
-  /// Smallest step allowed; a step that would have to go below it is an error.
-  /// Zero means `dt` divided by one million.
-  double dt_min = 0.0;
+  ///
+  /// "Courant" aims at `Courant_number`.
+  std::string step_control = "error";
+  /// Smallest step allowed.  A step that would have to go below it is an error.
+  /// Zero means `time_step` divided by one million.
+  double minimum_time_step = 0.0;
   /// Largest step allowed.  Zero means the whole time interval.
-  double dt_max = 0.0;
+  double maximum_time_step = 0.0;
   /// The most the step may grow from one step to the next.
   double growth_factor = 2.0;
-  /// The factor applied to a step whose nonlinear solve failed, or that the "iteration" stepper
-  /// shrinks.  A step that the "error" stepper rejects takes the step that its estimate allows.
+  /// The factor applied to a step whose nonlinear solve failed, or that the "iterations" step
+  /// control shrinks.  A step that the "error" step control rejects takes the step that its
+  /// estimate allows.
   double cutback_factor = 0.5;
-  /// Target for the relative local error of one step ("error" stepper).
+  /// Target for the relative local error of one step ("error" step control).
   double error_tolerance = 1.0e-3;
-  /// Nonlinear iteration count the "iteration" stepper aims for.
-  int optimal_iterations = 4;
-  /// Half-width of the band around `optimal_iterations` in which the step is
+  /// Nonlinear iteration count the "iterations" step control aims for.
+  int target_iterations = 4;
+  /// Half-width of the band around `target_iterations` in which the step is
   /// left alone.
   int iteration_window = 2;
   /// How many times in a row a step may be rejected before giving up.
-  int max_rejected_steps = 10;
+  int maximum_rejected_steps = 10;
   /// Stop after this many accepted steps, at the time they reach (an adaptive run adapts the mesh
   /// there and continues).  Zero: no limit.
-  int max_steps = 0;
-  /// The Courant number the "cfl" stepper aims for: each step is the one that gives this Courant number at the solution of the step before, grown by at most growth_factor.
-  /// The stepper needs a time integration that measures the Courant number (the projection integration of a flow).
-  double courant_number = 0.5;
+  int maximum_steps = 0;
+  /// The Courant number the "Courant" step control aims for: each step is the one that gives this Courant number at the solution of the step before, grown by at most growth_factor.
+  /// The step control needs a time integration that measures the Courant number (the projection integration of a flow).
+  double Courant_number = 0.5;
 };
 
 struct IterationRecord
@@ -245,7 +250,7 @@ public:
   {
     return false;
   }
-  /// Whether the integration measures the Courant number of a step, which the cfl stepper takes.
+  /// Whether the integration measures the Courant number of a step, which the Courant step control takes.
   virtual bool measuresCourantNumber() const { return false; }
   /// The Courant number of a step @p dt at @p solution, on every process alike.
   virtual double courantNumber(const Vector & /*solution*/, double /*dt*/) const { return 0.0; }
@@ -394,8 +399,8 @@ public:
   };
   VariableSizes variableSizes(const Vector & state, const Vector & reference) const;
   /// The equation of each variable: the components of a vector unknown, a velocity or a
-  /// displacement, which a kernel of one of them names in its list 'velocities', 'velocity' or
-  /// 'displacements', share the number of the first of them, and any other variable has its own.
+  /// displacement, which a kernel of one of them names in its list 'velocity' or 'displacement',
+  /// share the number of the first of them, and any other variable has its own.
   std::vector<int> vectorEquations() const;
   Problem(std::shared_ptr<Mesh> mesh,
           Method method = Method::DualMesh,
@@ -459,6 +464,7 @@ public:
   /// The kernels and the integrated boundary conditions of the problem, in the order they were added.
   const std::vector<std::shared_ptr<Kernel>> & kernels() const { return _kernels; }
   const std::vector<std::shared_ptr<IntegratedBC>> & integratedBCs() const { return _ibcs; }
+  const std::vector<std::shared_ptr<NodalBC>> & nodalBCs() const { return _nbcs; }
   /// The names of the registered functions.
   std::vector<std::string> functionNames() const
   {
@@ -924,6 +930,13 @@ public:
   /// quadratic elements the weights of the nodes that are not corners hold its interpolant, so
   /// the weighted sum of its values is still its integral.
   Vector nodeWeights(int v) const;
+  /// The integral of the test function of each node of variable @p v, with the coordinate factor
+  /// of the problem, over its blocks: that of the corner shape of a first-order variable on
+  /// quadratic elements, whose other nodes carry no equation and take none, and nodeWeights
+  /// otherwise.  Every weight of an unknown of the variable is then the size of its equation,
+  /// which a quadratic shape whose integral vanishes (the corner of a Tri6) is not.  Partial at the
+  /// nodes that processes share.
+  Vector testWeights(int v) const;
   /// The node nearest @p x among those that @p accept, over every process, with a tie to the
   /// smaller global number of the node so that every process agrees: its local number, or -1
   /// where this process does not hold it.  @p distance receives its distance (infinite when no
@@ -1022,12 +1035,45 @@ private:
                                                       const std::string & name,
                                                       InputParameters params);
   std::map<std::string, double> _global_boundary_areas;
+  /// The residual, reference and term_size vectors of one part of the elements in a threaded
+  /// assembly, which the thread of the part zeroes and fills (Problem::assemble).
+  struct PartVectors
+  {
+    Vector residual, reference, term_size;
+  };
   /// Everything one thread needs to assemble one element or one face, so that
   /// nothing is shared between threads except the read-only problem
-  /// definition, the solution vectors, and the global residual, which is
-  /// updated atomically.
+  /// definition and the solution vectors.
   struct ThreadScratch
   {
+    /// The residual and the vectors of AssemblyOptions::reference and term_size (null when the
+    /// options have none) that the elements of this space add to: the vectors of the assembly
+    /// when one space assembles, and those of `own`, one part's, when several do, which
+    /// Problem::assemble then adds in the order of the parts.
+    Vector * residual = nullptr;
+    Vector * reference = nullptr;
+    Vector * term_size = nullptr;
+    PartVectors * own = nullptr;
+    /// Point residual, reference and term_size at @p R and the vectors of @p opts, or at those of
+    /// `own`, of the same sizes and zeroed, when the space has them.
+    void setTargets(Vector & R, const AssemblyOptions & opts)
+    {
+      residual = &R;
+      reference = opts.reference;
+      term_size = opts.term_size;
+      if (!own)
+        return;
+      const auto zeroed = [](Vector *& target, Vector & mine)
+      {
+        if (!target)
+          return;
+        mine.setZero(target->size());
+        target = &mine;
+      };
+      zeroed(residual, own->residual);
+      zeroed(reference, own->reference);
+      zeroed(term_size, own->term_size);
+    }
     std::vector<double> cur, lag, old, rate_shift, accel_shift;
     std::vector<Index> dofs;
     /// Node-based methods: the columns of a face flux that depends on the gradients at the face's
@@ -1060,16 +1106,15 @@ private:
       advective.push_back(dynamic_cast<const AdvectiveKernel *>(kernel));
     }
   };
-  /// What the parts of one assembly share: the state @p U, the options, the residual they add to,
-  /// whether they assemble the Jacobian, and whether the elements add to the residual atomically
-  /// (several threads assemble them).
+  /// What the parts of one assembly share: the state @p U, the options, the residual that the
+  /// serial parts add to, and whether they assemble the Jacobian.  The elements add to the vectors
+  /// of their thread (ThreadScratch::residual).
   struct AssemblyPass
   {
     const Vector & U;
     const AssemblyOptions & opts;
     Vector & R;
     bool want_jac;
-    bool atomic;
   };
   // ---- the stages of initialize (ProblemSetup.cpp), in the order it calls them ----
   /// Refuse a mixed-order layout that the method or the element types cannot take.
@@ -1239,11 +1284,17 @@ private:
   /// The quadrature rule of @p kernel in this study: its rule of an eigenvalue study
   /// (StorageKernel::eigenvalueStudyQuadrature) when the problem is in one.
   const QuadratureSpec & studyQuadrature(const Kernel & kernel) const;
-  /// The element loop: every integrated element in the threads of @p scratch, one scratch space
-  /// each.  The first error of a thread is rethrown after the loop.
+  /// The element loop: every integrated element, in one contiguous part of the elements per
+  /// scratch space of @p scratch, each part assembled by one thread.  The first error of the first
+  /// part that has one is rethrown after the loop.
   void assembleElements(const AssemblyPass & pass,
                         const std::vector<Group> & groups,
                         std::vector<ThreadScratch> & scratch) const;
+  /// Add the residual, reference and term_size vectors of the parts of @p scratch to @p R and
+  /// to the vectors of @p opts, every row in the order of the parts.
+  void addParts(const std::vector<ThreadScratch> & scratch,
+                Vector & R,
+                const AssemblyOptions & opts) const;
   /// The kernels of @p groups on element @p e into the residual and the matrix entries of @p s.
   void assembleElement(ThreadScratch & s,
                        Index e,

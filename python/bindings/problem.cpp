@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdio>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -56,12 +57,12 @@ bindSolverOptions(py::module_ & m)
   py::class_<SolverOptions>(m, "SolverOptions")
       .def(py::init<>())
       .def_readwrite("nonlinear_solver", &SolverOptions::nonlinear_solver)
-      .def_readwrite("max_iterations", &SolverOptions::max_iterations)
+      .def_readwrite("maximum_iterations", &SolverOptions::maximum_iterations)
       .def_readwrite("relative_tolerance", &SolverOptions::relative_tolerance)
       .def_readwrite("relaxation", &SolverOptions::relaxation)
       .def_readwrite("line_search", &SolverOptions::line_search)
-      .def_readwrite("max_line_search_steps", &SolverOptions::max_line_search_steps)
-      .def_readwrite("petsc_options", &SolverOptions::petsc_options)
+      .def_readwrite("maximum_line_search_steps", &SolverOptions::maximum_line_search_steps)
+      .def_readwrite("PETSc_options", &SolverOptions::PETSc_options)
       .def_readwrite("linear_tolerance", &SolverOptions::linear_tolerance)
       .def_readwrite("verbose", &SolverOptions::verbose)
       .def_readwrite("error_on_divergence", &SolverOptions::error_on_divergence);
@@ -70,22 +71,21 @@ bindSolverOptions(py::module_ & m)
       .def(py::init<>())
       .def_readwrite("start_time", &TransientOptions::start_time)
       .def_readwrite("end_time", &TransientOptions::end_time)
-      .def_readwrite("dt", &TransientOptions::dt)
-      .def_readwrite("theta", &TransientOptions::theta)
-      .def_readwrite("second_order_scheme", &TransientOptions::second_order_scheme)
+      .def_readwrite("time_step", &TransientOptions::time_step)
+      .def_readwrite("time_scheme", &TransientOptions::time_scheme)
       .def_readwrite("spectral_radius", &TransientOptions::spectral_radius)
       .def_readwrite("output_times", &TransientOptions::output_times)
-      .def_readwrite("time_stepper", &TransientOptions::time_stepper)
-      .def_readwrite("courant_number", &TransientOptions::courant_number)
-      .def_readwrite("dt_min", &TransientOptions::dt_min)
-      .def_readwrite("dt_max", &TransientOptions::dt_max)
+      .def_readwrite("step_control", &TransientOptions::step_control)
+      .def_readwrite("Courant_number", &TransientOptions::Courant_number)
+      .def_readwrite("minimum_time_step", &TransientOptions::minimum_time_step)
+      .def_readwrite("maximum_time_step", &TransientOptions::maximum_time_step)
       .def_readwrite("growth_factor", &TransientOptions::growth_factor)
       .def_readwrite("cutback_factor", &TransientOptions::cutback_factor)
       .def_readwrite("error_tolerance", &TransientOptions::error_tolerance)
-      .def_readwrite("optimal_iterations", &TransientOptions::optimal_iterations)
+      .def_readwrite("target_iterations", &TransientOptions::target_iterations)
       .def_readwrite("iteration_window", &TransientOptions::iteration_window)
-      .def_readwrite("max_rejected_steps", &TransientOptions::max_rejected_steps)
-      .def_readwrite("max_steps", &TransientOptions::max_steps)
+      .def_readwrite("maximum_rejected_steps", &TransientOptions::maximum_rejected_steps)
+      .def_readwrite("maximum_steps", &TransientOptions::maximum_steps)
       .def_readwrite("checkpoint_file", &TransientOptions::checkpoint_file)
       .def_readwrite("checkpoint_interval", &TransientOptions::checkpoint_interval)
       .def_readwrite("restart_file", &TransientOptions::restart_file);
@@ -105,7 +105,16 @@ bindSolverOptions(py::module_ & m)
       .def_readonly("data_fraction", &IterationRecord::data_fraction)
       .def_readonly("iteration", &IterationRecord::iteration)
       .def_readonly("residual_norm", &IterationRecord::residual_norm)
-      .def_readonly("step_norm", &IterationRecord::step_norm);
+      .def_readonly("step_norm", &IterationRecord::step_norm)
+      .def("__repr__",
+           [](const IterationRecord & record)
+           {
+             std::ostringstream os;
+             os << "IterationRecord(continuation_step=" << record.continuation_step
+                << ", iteration=" << record.iteration << ", residual_norm=" << record.residual_norm
+                << ", step_norm=" << record.step_norm << ")";
+             return os.str();
+           });
 
   py::class_<SolveResult>(m, "SolveResult")
       .def_readonly("converged", &SolveResult::converged)
@@ -135,7 +144,7 @@ bindProjection(py::module_ & m)
 {
   py::class_<ProjectionSettings>(m, "ProjectionSettings")
       .def(py::init<>())
-      .def_readwrite("order", &ProjectionSettings::order);
+      .def_readwrite("time_order", &ProjectionSettings::time_order);
   py::class_<ProjectionSolver, std::shared_ptr<ProjectionSolver>>(m, "ProjectionSolver")
       .def_static(
           "coefficients",
@@ -175,10 +184,10 @@ bindProjection(py::module_ & m)
             });
       },
       py::arg("problem"),
-      py::arg("velocities"),
+      py::arg("velocity"),
       py::arg("pressure"),
       "Start the transient runs of @p problem from the projection of the initial velocity of "
-      "the flow of @p velocities onto a field without divergence (an empty @p pressure for a "
+      "the flow of @p velocity onto a field without divergence (an empty @p pressure for a "
       "flow without a pressure variable).");
 }
 

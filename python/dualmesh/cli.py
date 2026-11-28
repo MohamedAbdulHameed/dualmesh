@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 
-from . import __version__, list_objects, problem
+from . import Problem, __version__, list_objects
 from . import describe as describe_object
 from .meshing import read_mesh, sideset_summary, write_sidesets
 
@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     if arguments.command == "run":
         try:
-            problem.from_file(arguments.case_file).solve()
+            Problem(arguments.case_file).solve()
         except ValueError as error:
             print(error)
             return 1

@@ -57,7 +57,7 @@ def principal_stresses(energy, stretches, theta=1.0):
 
 def block(kinematics="finite", **options):
     """A plane-strain block 2 m by 1 m, held at x = 0 and free to slide, with no lateral motion."""
-    solid = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "1 m"], "cells": [4, 2]}})
+    solid = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "1 m"], "cells": [4, 2]}}})
     solid.physics("solid_mechanics", formulation="plane_strain", kinematics=kinematics, **options)
     solid.properties(Young_modulus="10 MPa", Poisson_ratio=Poisson_ratio)
     return solid
@@ -66,7 +66,7 @@ def block(kinematics="finite", **options):
 def cube(**options):
     """A cube 1 m wide at finite strain, held by its normal displacement on the three faces
     through the origin, so that it deforms homogeneously."""
-    solid = dualmesh.problem(mesh={"box": {"size": ["1 m", "1 m", "1 m"], "cells": [2, 2, 2]}})
+    solid = dualmesh.Problem({"mesh": {"box": {"size": ["1 m", "1 m", "1 m"], "cells": [2, 2, 2]}}})
     solid.physics("solid_mechanics", kinematics="finite", **options)
     solid.properties(Young_modulus="10 MPa", Poisson_ratio=Poisson_ratio)
     solid.boundary_conditions("left", displacement_x="0 m")
@@ -78,10 +78,12 @@ def cube(**options):
 def cylinder(kinematics="finite", **options):
     """A solid cylinder of radius 1 m and height 1 m in axisymmetric coordinates, held on the axis
     (u_r = 0) and on its base (u_z = 0)."""
-    solid = dualmesh.problem(
-        mesh={
-            "rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]},
-            "coordinate_system": "axisymmetric",
+    solid = dualmesh.Problem(
+        {
+            "mesh": {
+                "rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]},
+                "coordinate_system": "axisymmetric",
+            }
         }
     )
     solid.physics("solid_mechanics", kinematics=kinematics, **options)
@@ -96,7 +98,7 @@ def tube_mesh(folder, cells):
     axisymmetric coordinates whose boundaries are left (the inner surface), right, bottom and
     top."""
     pytest.importorskip("meshio")
-    path = folder / "tube.vtu"
+    path = folder / "tube.msh"
     dualmesh.write_mesh(dualmesh.generate_rectangle_mesh(1.0, 2.0, 0.0, 0.25, *cells), str(path))
     return {"file": str(path), "length_unit": "m", "coordinate_system": "axisymmetric"}
 
@@ -135,7 +137,7 @@ def test_a_traction_stretches_the_block_by_its_closed_form_stretch(energy, stres
     for side in ("left", "right", "bottom", "top"):
         solid.boundary_conditions(side, displacement_y="0 m")
     solid.boundary_conditions("right", traction=[f"{stress(stretch)!r} Pa", "0 Pa"])
-    solid.postprocessor("axial", point_value="stress_xx", point=["1.3 m", "0.4 m"])
+    solid.postprocessors("axial", value="stress_xx", point=["1.3 m", "0.4 m"])
     solution = solid.solve(report="none")
     x = solution.coordinates("displacement")[:, 0]
     assert solution.field("displacement")[:, 0] == pytest.approx(
@@ -215,7 +217,7 @@ def test_a_pressure_follows_the_deformed_face_of_a_compressed_cube():
     assert axial < 0.8
     assert abs(axial - dead_axial) > 1e-2
     solid = cube()
-    solid.boundary_conditions("right", pressure=f"{pressure!r} Pa")
+    solid.boundary_conditions("right", surface_pressure=f"{pressure!r} Pa")
     solution = solid.solve(report="none")
     x, y, z = solution.coordinates("displacement").T
     displacement = solution.field("displacement")
@@ -233,7 +235,7 @@ def test_Newton_converges_in_a_few_iterations_under_a_follower_pressure():
     axial, _ = compressed_cube_stretches(pressure)
     assert axial < 0.8
     solid = cube()
-    solid.boundary_conditions("right", pressure=f"{pressure!r} Pa")
+    solid.boundary_conditions("right", surface_pressure=f"{pressure!r} Pa")
     result = engine_of(solid).solve(report="none")
     assert result.converged
     assert all(record.data_fraction == 1.0 for record in result.history)
@@ -251,20 +253,20 @@ def test_the_Jacobian_of_a_heated_solid_under_a_follower_pressure_is_exact(
     temperature through the thermal stretch, and in axisymmetric coordinates the derivative of the
     hoop source."""
     if coordinate_system == "axisymmetric":
-        solid = dualmesh.problem(mesh=tube_mesh(tmp_path, (3, 2)))
+        solid = dualmesh.Problem({"mesh": tube_mesh(tmp_path, (3, 2))})
         solid.physics("solid_mechanics", kinematics="finite", strain_energy=energy)
         solid.boundary_conditions("bottom", displacement_z="0 m")
         loaded = ["left"]
-        names = ("disp_r", "disp_z")
+        names = ("displacement_r", "displacement_z")
     else:
-        solid = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "1 m"], "cells": [3, 2]}})
+        solid = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "1 m"], "cells": [3, 2]}}})
         solid.physics(
             "solid_mechanics", formulation="plane_strain", kinematics="finite", strain_energy=energy
         )
         solid.boundary_conditions("left", displacement_x="0 m")
         solid.boundary_conditions("bottom", displacement_y="0 m")
         loaded = ["right", "top"]
-        names = ("disp_x", "disp_y")
+        names = ("displacement_x", "displacement_y")
     solid.physics("heat_conduction")
     solid.properties(
         thermal_conductivity="45 W/(m*K)",
@@ -276,7 +278,7 @@ def test_the_Jacobian_of_a_heated_solid_under_a_follower_pressure_is_exact(
     solid.boundary_conditions("left", temperature="300 K")
     solid.boundary_conditions("right", temperature="400 K")
     for side in loaded:
-        solid.boundary_conditions(side, pressure="1 MPa")
+        solid.boundary_conditions(side, surface_pressure="1 MPa")
     engine = engine_of(solid)
     engine.initialize()
     x, y = engine.node_coordinates()[:, 0], engine.node_coordinates()[:, 1]
@@ -309,8 +311,8 @@ def test_a_traction_stretches_a_solid_cylinder_homogeneously(energy):
     solid = cylinder(strain_energy=energy)
     solid.boundary_conditions("top", displacement_z=f"{axial - 1!r} m")
     solid.boundary_conditions("right", traction=[f"{traction!r} Pa", "0 Pa"])
-    solid.postprocessor("radial_stress", point_value="stress_rr", point=["0.6 m", "0.3 m"])
-    solid.postprocessor("axial_stress", point_value="stress_zz", point=["0.6 m", "0.3 m"])
+    solid.postprocessors("radial_stress", value="stress_rr", point=["0.6 m", "0.3 m"])
+    solid.postprocessors("axial_stress", value="stress_zz", point=["0.6 m", "0.3 m"])
     solution = solid.solve(report="none")
     r, z = solution.coordinates("displacement").T
     displacement = solution.field("displacement")
@@ -441,12 +443,14 @@ def test_a_body_falls_freely_from_its_initial_displacement_without_stress():
     acceleration."""
     gravity = 9.81
     end_time = 0.05
-    solid = dualmesh.problem(mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}})
+    solid = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}}})
     solid.physics("solid_mechanics", formulation="plane_strain", kinematics="finite")
     solid.properties(Young_modulus="10 MPa", Poisson_ratio=Poisson_ratio, density="1000 kg/m^3")
     solid.gravity(["0 m/s^2", f"-{gravity!r} m/s^2"])
-    solid.initial_conditions(displacement=["0.01 m", "-0.02 m"])
-    solid.time(end_time=f"{end_time!r} s", initial_time_step="0.01 s", step_control={"by": "fixed"})
+    solid.initial_conditions(
+        displacement=["0.01 m", "-0.02 m"], displacement_rate=["0 m/s", "0 m/s"]
+    )
+    solid.time(end_time=f"{end_time!r} s", time_step="0.01 s", step_control={"by": "fixed"})
     solution = solid.solve(report="none")
     displacement = solution.field("displacement")
     assert displacement[:, 0] == pytest.approx(0.01, rel=1e-8)
@@ -459,13 +463,13 @@ def test_a_small_vibration_gives_the_small_strain_dynamics():
     1e-7, so finite and small strain differ by about that fraction of the motion."""
     solutions = {}
     for kinematics in ("finite", "small"):
-        bar = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "0.5 m"], "cells": [8, 1]}})
+        bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "0.5 m"], "cells": [8, 1]}}})
         bar.physics("solid_mechanics", formulation="plane_strain", kinematics=kinematics)
         bar.properties(Young_modulus="10 MPa", Poisson_ratio=Poisson_ratio, density="1000 kg/m^3")
-        bar.initial_conditions(displacement=["1 mm", "0 m"])
+        bar.initial_conditions(displacement=["1 mm", "0 m"], displacement_rate=["0 m/s", "0 m/s"])
         bar.boundary_conditions("left", displacement=["1 mm", "0 m"])
         bar.boundary_conditions("right", traction=["1 Pa", "0 Pa"])
-        bar.time(end_time="0.02 s", initial_time_step="0.002 s", step_control={"by": "fixed"})
+        bar.time(end_time="0.02 s", time_step="0.002 s", step_control={"by": "fixed"})
         solutions[kinematics] = bar.solve(report="none").field("displacement")
     motion = solutions["small"] - numpy.array([1.0e-3, 0.0])
     scale = abs(motion).max()
@@ -479,7 +483,7 @@ def test_a_small_vibration_gives_the_small_strain_dynamics():
 def plate(energy="neo-Hookean", size=("1 m", "1 m"), cells=(2, 2)):
     """A plane-stress plate at finite strain, held by its normal displacement on x = 0 and y = 0,
     so that it deforms homogeneously."""
-    solid = dualmesh.problem(mesh={"rectangle": {"size": list(size), "cells": list(cells)}})
+    solid = dualmesh.Problem({"mesh": {"rectangle": {"size": list(size), "cells": list(cells)}}})
     solid.physics(
         "solid_mechanics", formulation="plane_stress", kinematics="finite", strain_energy=energy
     )
@@ -495,7 +499,9 @@ def solve_plate(solid):
     engine = engine_of(solid)
     assert engine.solve(report="none").converged
     points = numpy.asarray(engine.node_coordinates())[:, :2]
-    displacement = numpy.column_stack([engine.values(name) for name in ("disp_x", "disp_y")])
+    displacement = numpy.column_stack(
+        [engine.values(name) for name in ("displacement_x", "displacement_y")]
+    )
     thickness = numpy.asarray(engine.property_at_centroids("deformation_gradient"))[:, 8]
     return points, displacement, thickness
 
@@ -577,8 +583,8 @@ def test_a_plate_stretched_past_the_range_of_Saint_Venant_Kirchhoff_is_refused()
     engine = engine_of(solid)
     engine.initialize()
     points = numpy.asarray(engine.node_coordinates())
-    engine.set_values("disp_x", (stretch - 1) * points[:, 0])
-    engine.set_values("disp_y", (stretch - 1) * points[:, 1])
+    engine.set_values("displacement_x", (stretch - 1) * points[:, 0])
+    engine.set_values("displacement_y", (stretch - 1) * points[:, 1])
     with pytest.raises(RuntimeError, match="no stretch of the thickness"):
         engine.linear_system()
     solid.boundary_conditions("right", displacement_x=f"{stretch - 1!r} m")
@@ -594,7 +600,7 @@ def test_a_small_load_on_a_plane_stress_strip_gives_the_plane_stress_modulus():
     traction = 1.0
     strain = traction * (1 - Poisson_ratio**2) / Young_modulus
     for kinematics in ("finite", "small"):
-        solid = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "1 m"], "cells": [4, 2]}})
+        solid = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "1 m"], "cells": [4, 2]}}})
         solid.physics("solid_mechanics", formulation="plane_stress", kinematics=kinematics)
         solid.properties(Young_modulus="10 MPa", Poisson_ratio=Poisson_ratio)
         solid.boundary_conditions("left", displacement_x="0 m")
@@ -629,7 +635,7 @@ def test_a_pressure_on_a_plane_stress_plate_follows_its_deformed_thickness():
     pressure = 3.0e6
     axial, lateral = compressed_cube_stretches(pressure)
     solid = plate()
-    solid.boundary_conditions("right", pressure=f"{pressure!r} Pa")
+    solid.boundary_conditions("right", surface_pressure=f"{pressure!r} Pa")
     points, displacement, thickness = solve_plate(solid)
     assert_homogeneous(points, displacement, [axial, lateral])
     assert thickness == pytest.approx(lateral, rel=1e-8)
@@ -643,7 +649,7 @@ def test_the_Jacobian_of_a_heated_plane_stress_plate_under_a_follower_pressure_i
     differentiation agrees with central differences of the residual.  The stress and the pressure
     read the stretch of the thickness, so the Jacobian holds its derivative by the in-plane
     gradient and the temperature, -(dP_33/dg) / (dP_33/dF_33) by the implicit function theorem."""
-    solid = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "1 m"], "cells": [3, 2]}})
+    solid = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "1 m"], "cells": [3, 2]}}})
     solid.physics(
         "solid_mechanics", formulation="plane_stress", kinematics="finite", strain_energy=energy
     )
@@ -659,12 +665,12 @@ def test_the_Jacobian_of_a_heated_plane_stress_plate_under_a_follower_pressure_i
     solid.boundary_conditions("bottom", displacement_y="0 m")
     solid.boundary_conditions("right", temperature="400 K")
     for side in ("right", "top"):
-        solid.boundary_conditions(side, pressure="1 MPa")
+        solid.boundary_conditions(side, surface_pressure="1 MPa")
     engine = engine_of(solid)
     engine.initialize()
     x, y = engine.node_coordinates()[:, 0], engine.node_coordinates()[:, 1]
-    engine.set_values("disp_x", 0.08 * numpy.sin(x + 2 * y) + 0.05 * x * y)
-    engine.set_values("disp_y", 0.06 * numpy.cos(2 * x - y) - 0.04 * x)
+    engine.set_values("displacement_x", 0.08 * numpy.sin(x + 2 * y) + 0.05 * x * y)
+    engine.set_values("displacement_y", 0.06 * numpy.cos(2 * x - y) - 0.04 * x)
     engine.set_values("temperature", 300.0 + 40.0 * x * y)
     _, Jacobian = engine.linear_system()
     exact = Jacobian.toarray()

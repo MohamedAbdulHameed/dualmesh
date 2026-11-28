@@ -33,28 +33,30 @@ def _heated_cylinder(strain, method="fem", surface="dirichlet", deformed=True):
     that leaves it stress-free, heated uniformly, and cooled at its lateral
     surface. The ends are insulated."""
     mesh = dualmesh.generate_rectangle_mesh(0.0, radius, 0.0, height, 16, 4)
-    p = dualmesh.Problem(mesh, method=method, coordinates="axisymmetric")
-    for v in ("disp_r", "disp_z", "temperature"):
+    p = dualmesh.engine.Problem(mesh, method=method, coordinate_system="axisymmetric")
+    for v in ("displacement_r", "displacement_z", "temperature"):
         p.add_variable(v)
     p.add_property(
         "parsed_eigenstrain",
-        eigenstrain_name="expansion",
+        property_name="expansion",
         expression=str(strain),
         strain_type="linear",
         formulation="axisymmetric",
     )
     p.add_property(
         "small_strain_stress",
-        displacements=["disp_r", "disp_z"],
+        displacement=["displacement_r", "displacement_z"],
         formulation="axisymmetric",
-        youngs_modulus=1e11,
-        poissons_ratio=0.3,
+        Young_modulus=1e11,
+        Poisson_ratio=0.3,
         eigenstrain_names=["expansion"],
     )
-    for d in ("disp_r", "disp_z"):
-        p.add_kernel("stress_divergence", variable=d, displacements=["disp_r", "disp_z"])
-    p.add_boundary_condition("Dirichlet", "left", variable="disp_r", value=0.0)
-    p.add_boundary_condition("Dirichlet", "bottom", variable="disp_z", value=0.0)
+    for d in ("displacement_r", "displacement_z"):
+        p.add_kernel(
+            "stress_divergence", variable=d, displacement=["displacement_r", "displacement_z"]
+        )
+    p.add_boundary_condition("Dirichlet", "left", variable="displacement_r", value=0.0)
+    p.add_boundary_condition("Dirichlet", "bottom", variable="displacement_z", value=0.0)
     on_deformed = {"deformation_gradient_property": "deformation_gradient"} if deformed else {}
     p.add_kernel(
         "diffusion",
@@ -62,7 +64,7 @@ def _heated_cylinder(strain, method="fem", surface="dirichlet", deformed=True):
         diffusivity=K,
         **on_deformed,
     )
-    p.add_kernel("body_force", variable="temperature", value=q0)
+    p.add_kernel("body_force", variable="temperature", source=q0)
     if surface == "dirichlet":
         p.add_boundary_condition(
             "Dirichlet",
@@ -92,8 +94,12 @@ def test_a_uniform_expansion_lowers_the_temperature_rise_by_one_plus_the_strain(
     deformed = _heated_cylinder(strain, method)
     undeformed = _heated_cylinder(strain, method, deformed=False)
     x = numpy.asarray(deformed.node_coordinates())
-    assert numpy.asarray(deformed.values("disp_r")) == pytest.approx(strain * x[:, 0], abs=1e-12)
-    assert numpy.asarray(deformed.values("disp_z")) == pytest.approx(strain * x[:, 1], abs=1e-12)
+    assert numpy.asarray(deformed.values("displacement_r")) == pytest.approx(
+        strain * x[:, 0], abs=1e-12
+    )
+    assert numpy.asarray(deformed.values("displacement_z")) == pytest.approx(
+        strain * x[:, 1], abs=1e-12
+    )
     ratio = numpy.asarray(deformed.values("temperature")) / (1 / (1 + strain))
     assert ratio == pytest.approx(numpy.asarray(undeformed.values("temperature")), rel=1e-9)
     # And the undeformed solution is q R^2 / (4 k) on the axis, to the
@@ -128,7 +134,7 @@ def test_a_rigid_rotation_changes_nothing():
     results = []
     for deformed in (True, False):
         mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 6, 6)
-        p = dualmesh.Problem(mesh)
+        p = dualmesh.engine.Problem(mesh)
         # The initial guess is the rotation itself, so that no element starts
         # inside out.
         rotate_x = f"({c} - 1)*x - {s}*y"
@@ -138,16 +144,16 @@ def test_a_rigid_rotation_changes_nothing():
         p.add_variable("temperature")
         p.add_property(
             "finite_strain_stress",
-            displacements=["ux", "uy"],
+            displacement=["ux", "uy"],
             formulation="plane_strain",
-            youngs_modulus=1e9,
-            poissons_ratio=0.3,
-            stress_update="neo-Hookean",
+            Young_modulus=1e9,
+            Poisson_ratio=0.3,
+            strain_energy="neo-Hookean",
         )
         p.add_kernel(
             "stress_divergence",
-            displacements=["ux", "uy"],
-            stress_property="first_piola_kirchhoff_stress",
+            displacement=["ux", "uy"],
+            stress_property="first_Piola_Kirchhoff_stress",
         )
         p.add_function("rotate_x", dualmesh.ParsedFunction(rotate_x))
         p.add_function("rotate_y", dualmesh.ParsedFunction(rotate_y))
@@ -171,7 +177,7 @@ def test_a_rigid_rotation_changes_nothing():
             diffusivity=2.0,
             **on_deformed,
         )
-        p.add_kernel("body_force", variable="temperature", value=5.0)
+        p.add_kernel("body_force", variable="temperature", source=5.0)
         p.add_boundary_condition(
             "Dirichlet",
             "left",
@@ -197,7 +203,7 @@ def test_a_rigid_rotation_changes_nothing():
 
 def test_the_property_must_have_nine_components():
     mesh = dualmesh.generate_line_mesh(0.0, 1.0, 4)
-    p = dualmesh.Problem(mesh)
+    p = dualmesh.engine.Problem(mesh)
     p.add_variable("temperature")
     p.add_property("constant", properties={"k": 1.0})
     p.add_kernel("diffusion", variable="temperature", deformation_gradient_property="k")

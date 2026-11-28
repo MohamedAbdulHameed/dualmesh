@@ -10,7 +10,7 @@ A coefficient, a source or a boundary value can be written as an expression::
 
 or, more briefly, passed as the text itself, which is compiled the same way::
 
-    problem.add_kernel("body_force", variable="u", value="sin(pi*x)*exp(-t)")
+    problem.add_kernel("body_force", variable="u", source="sin(pi*x)*exp(-t)")
 
 The expression is compiled once, to a short program evaluated in C++.  That
 matters for speed and for threading: a Python callable would be called back at

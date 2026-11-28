@@ -53,9 +53,15 @@ public:
                                   const Eigen::SparseMatrix<double> & jacobian) = 0;
   /// The unknowns held (Problem::constrainedDofs).
   virtual std::vector<Index> heldPressureDofs() const = 0;
-  /// Take the size of the mass residual at the start of a solve (Problem::lastResidual) as the
-  /// scale of the boundary flux.
-  virtual void notePressureLevelFlux(const Problem & problem) = 0;
+  /// Spread over the mass equations of each held pressure, by the weights of their nodes, the
+  /// remainder that its prescribed velocity leaves in their sum, @p R the residual of the solve,
+  /// after the data are checked (checkPrescribedNetFlux).
+  virtual void balanceEnclosedFlux(const Problem & problem, Eigen::VectorXd & R) = 0;
+  /// Refuse the data of an enclosed flow whose prescribed velocity carries a net flux through the
+  /// boundary, which an incompressible fluid cannot take in: an InputError.  Collective.
+  virtual void checkPrescribedNetFlux(const Problem & problem) const = 0;
+  /// The start of a nonlinear solve, whose data balanceEnclosedFlux checks once.
+  virtual void beginSolve() = 0;
   /// The residual at a state: @p residual(U, R, keep_last) writes into R the residual at U, and
   /// with keep_last leaves the last residual of the problem (Problem::lastResidual) as it was.
   using ResidualAt =

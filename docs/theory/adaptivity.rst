@@ -36,7 +36,7 @@ An adaptive calculation repeats four steps:
 4. Refine and coarsen them, and carry the fields to the new mesh.
 
 Each step is a separate function, so you can replace any one of them:
-:meth:`~dualmesh.Problem.error_indicator` estimates,
+:meth:`~dualmesh.engine.Problem.error_indicator` estimates,
 :func:`~dualmesh.mark_by_fraction`, :func:`~dualmesh.mark_by_error_fraction`
 and :func:`~dualmesh.mark_by_threshold` mark, :func:`~dualmesh.refine_marked`
 refines, and :func:`~dualmesh.solve_with_adaptive_refinement` runs the loop.
@@ -370,7 +370,7 @@ values this way on linear elements only, and interpolates them on ``Tri6`` and
 A steady adaptive loop starts each solve from the solution of the last mesh,
 carried to the new one.  A transient adaptive run, of the input or of
 :func:`~dualmesh.solve_transient_with_adaptive_refinement`, adapts the mesh every
-``interval`` accepted time steps and goes on from the time it reached, with the
+``step_interval`` accepted time steps and goes on from the time it reached, with the
 time step that the step control chose before the change.  At each change, the
 fields are carried to the new mesh, and so is the velocity of a second-order
 equation, such as the balance of momentum of a solid with a density.  Under

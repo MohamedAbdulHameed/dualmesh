@@ -1,6 +1,6 @@
 # dualmesh
 
-dualmesh solves coupled problems of heat transfer, solid mechanics and incompressible flow, and partial differential equations that you write yourself. It discretizes a problem by the finite element method (FEM), and a problem with an equal-order flow, with any solid or heat conduction beside it, by the dual mesh control domain method (DMCDM), which conserves the transported quantity in every control domain. The `method` argument chooses the other method where it applies. The core is C++20 with PETSc and MPI, and you drive it from Python or from a YAML case file.
+dualmesh solves coupled problems of heat transfer, solid mechanics and incompressible flow, and partial differential equations that you write yourself. It discretizes a problem by the finite element method (FEM), and a problem with an equal-order flow, with any solid or heat conduction beside it, by the dual mesh control domain method (DMCDM), which conserves the transported quantity in every control domain. The `method` section of the input chooses the other method where it applies. The core is C++20 with PETSc and MPI, and you drive it from Python or from a YAML case file.
 
 ## A first case
 
@@ -20,7 +20,7 @@ boundary_conditions:
   left: {temperature: 300 K}
   right: {temperature: 300 K}
 postprocessors:
-  middle: {point_value: temperature, point: [0.05 m]}
+  middle: {value: temperature, point: [0.05 m]}
 ```
 
 Solve it with the command line tool:
@@ -34,12 +34,12 @@ Or build the same case in Python:
 ```python
 import dualmesh
 
-slab = dualmesh.problem(mesh={"segment": {"length": "0.1 m", "cells": 20}})
+slab = dualmesh.Problem({"mesh": {"segment": {"length": "0.1 m", "cells": 20}}})
 slab.physics("heat_conduction")
 slab.properties(thermal_conductivity="45 W/(m*K)", volumetric_heat_source="1 MW/m^3")
 slab.boundary_conditions("left", temperature="300 K")
 slab.boundary_conditions("right", temperature="300 K")
-slab.postprocessor("middle", point_value="temperature", point=["0.05 m"])
+slab.postprocessors("middle", value="temperature", point=["0.05 m"])
 solution = slab.solve()
 print(solution.postprocessor("middle")[-1])  # 327.78 K, the exact T0 + q L^2 / (8 k)
 ```

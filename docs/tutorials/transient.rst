@@ -2,7 +2,7 @@ Transient problems
 ==================
 
 In this tutorial, you follow the quench of a steel slab in time with the
-input, :class:`dualmesh.problem`, and you compare the temperature with the
+input, :class:`dualmesh.Problem`, and you compare the temperature with the
 Fourier series of the exact solution.
 
 The equations
@@ -50,8 +50,8 @@ The script is ``examples/transient_slab.py``.
 
    .. literalinclude:: ../../examples/transient_slab.py
       :language: python
-      :start-at: quench = dualmesh.problem(
-      :end-at: quench = dualmesh.problem(
+      :start-at: quench = dualmesh.Problem(
+      :end-at: quench = dualmesh.Problem(
       :dedent: 4
 
 2. Add the physics and its properties.  A transient problem needs the
@@ -85,7 +85,7 @@ The script is ``examples/transient_slab.py``.
    the solve goes:
 
    * ``{"by": "error"}``, the default, keeps the estimated error of each step
-     below ``relative_tolerance``, :math:`10^{-3}` by default.
+     below ``error_tolerance``, :math:`10^{-3}` by default.
    * ``{"by": "iterations"}`` aims at ``target_iterations`` Newton iterations
      per step, 4 by default.
 
@@ -115,8 +115,8 @@ in ``tests/python/test_front_end.py`` adds both to a heated slab:
 
 .. code-block:: python
 
-   slab.postprocessor("peak", maximum="temperature")
-   slab.output(file="slab", interval=2, fields=["temperature"])
+   slab.postprocessors("peak", maximum="temperature")
+   slab.output(file="slab", step_interval=2, fields=["temperature"])
 
 The solve then writes the temperature at the start, every second step and at
 the end, as ``slab_00000.vtu``, ``slab_00001.vtu`` and so on, with the collection

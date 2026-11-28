@@ -8,13 +8,18 @@ solute store equals the amount that enters through the boundary."""
 import dualmesh
 import numpy
 import pytest
+from dualmesh import units
+from dualmesh._core import InputError
+from dualmesh.input import schema
 
 
 def conduction(method, as_model):
     """A steel slab held at 400 K on the left and heated by 5 kW/m^2 on the right, from 300 K."""
-    slab = dualmesh.problem(mesh={"segment": {"length": "0.1 m", "cells": 10}}, method=method)
+    slab = dualmesh.Problem(
+        {"mesh": {"segment": {"length": "0.1 m", "cells": 10}}, "method": method}
+    )
     if as_model:
-        slab.model(
+        slab.models(
             "conduction",
             unknown="temperature",
             storage="density*specific_heat_capacity*temperature",
@@ -31,7 +36,7 @@ def conduction(method, as_model):
     slab.initial_conditions(temperature="300 K")
     slab.boundary_conditions("left", temperature="400 K")
     slab.boundary_conditions("right", heat_flux="-5 kW/m^2")
-    slab.time(end_time="40 s", initial_time_step="4 s", step_control={"by": "fixed"})
+    slab.time(end_time="40 s", time_step="4 s", step_control={"by": "fixed"})
     return slab
 
 
@@ -65,8 +70,8 @@ def test_a_state_at_a_held_concentration_follows_its_exact_rate_law():
     gives q_n = q_e + (q_0 - q_e) (1 + p dt)^(-n), with q_e = k c0 / p, which tends to the
     exponential q(t) = q_e + (q_0 - q_e) exp(-p t) as p dt -> 0."""
     c0, k, p, dt = 1.0, 2.0, 0.5, 0.01
-    cell = dualmesh.problem(mesh={"segment": {"length": "1 m", "cells": 4}})
-    cell.model("trapping", **trapping_model(storage="solute"))
+    cell = dualmesh.Problem({"mesh": {"segment": {"length": "1 m", "cells": 4}}})
+    cell.models("trapping", **trapping_model(storage="solute"))
     cell.properties(
         diffusivity="1e-3 m^2/s",
         trapping_rate={"unit": "1/s", "value": "2 1/s"},
@@ -75,9 +80,9 @@ def test_a_state_at_a_held_concentration_follows_its_exact_rate_law():
     cell.initial_conditions(solute="1 mol/m^3")
     cell.boundary_conditions("left", solute="1 mol/m^3")
     cell.boundary_conditions("right", solute="1 mol/m^3")
-    cell.time(end_time="2 s", initial_time_step="0.01 s", step_control={"by": "fixed"})
-    cell.postprocessor("trapped_average", average="trapped")
-    cell.postprocessor("trapped_maximum", maximum="trapped")
+    cell.time(end_time="2 s", time_step="0.01 s", step_control={"by": "fixed"})
+    cell.postprocessors("trapped_average", average="trapped")
+    cell.postprocessors("trapped_maximum", maximum="trapped")
     solution = cell.solve(report="none")
     # The postprocessors hold the start of the run and every accepted step.
     times = numpy.asarray(solution.output_times)
@@ -99,10 +104,10 @@ def test_a_state_at_a_held_concentration_follows_its_exact_rate_law():
 def oriani_slab(method):
     """A slab of length 1 m in 20 cells, emptied through both faces from c0 = 1 mol/m^3, with a
     trap in equilibrium at the start, q0 = (k/p) c0."""
-    slab = dualmesh.problem(mesh={"segment": {"length": "1 m", "cells": 20}}, method=method)
+    slab = dualmesh.Problem({"mesh": {"segment": {"length": "1 m", "cells": 20}}, "method": method})
     model = trapping_model()
     model["states"]["trapped"]["initial"] = 9.0
-    slab.model("trapping", **model)
+    slab.models("trapping", **model)
     slab.properties(
         diffusivity="1 m^2/s",
         trapping_rate={"unit": "1/s", "value": "9e9 1/s"},
@@ -111,7 +116,7 @@ def oriani_slab(method):
     slab.initial_conditions(solute="1 mol/m^3")
     slab.boundary_conditions("left", solute="0 mol/m^3")
     slab.boundary_conditions("right", solute="0 mol/m^3")
-    slab.time(end_time="0.02 s", initial_time_step="1e-3 s", step_control={"by": "fixed"})
+    slab.time(end_time="0.02 s", time_step="1e-3 s", step_control={"by": "fixed"})
     return slab
 
 
@@ -153,10 +158,10 @@ def test_a_trap_in_local_equilibrium_diffuses_with_the_effective_diffusivity_of_
 
 
 def test_a_flux_of_the_wrong_unit_is_refused_with_its_key():
-    slab = dualmesh.problem(mesh={"segment": {"length": "1 m", "cells": 4}})
+    slab = dualmesh.Problem({"mesh": {"segment": {"length": "1 m", "cells": 4}}})
     model = trapping_model()
     model["flux"] = "-grad(solute)"
-    slab.model("trapping", **model)
+    slab.models("trapping", **model)
     slab.properties(
         diffusivity="1 m^2/s",
         trapping_rate={"unit": "1/s", "value": "1 1/s"},
@@ -169,9 +174,38 @@ def test_a_flux_of_the_wrong_unit_is_refused_with_its_key():
         slab.solve(report="none")
 
 
+def test_a_flux_of_bare_numbers_takes_the_unit_that_the_storage_fixes():
+    """The flux -2 grad(c) of a concentration c in mol/m^3 holds a bare 2, which takes the unit
+    m^2/s that the storage c fixes, so the flux c_flux is in mol/(m^2 s) and not in the mol/m^4
+    of the formula alone: a boundary value in mol/(m^2 s) is accepted and one in mol/m^4 is
+    refused."""
+    model = {
+        "unknown": {"c": {"unit": "mol/m^3"}},
+        "storage": "c",
+        "flux": "-2*grad(c)",
+        "flux_name": "c_flux",
+    }
+    mesh = {"segment": {"length": "1 m", "cells": 4}}
+    tree = {"mesh": mesh, "models": {"diffusion": model}}
+    declared = schema.context(tree, complete=True).quantity_of("c_flux", "c_flux")[0]
+    assert declared == units.parse_unit("mol/(m^2*s)")[1]
+
+    accepted = dualmesh.Problem({"mesh": mesh})
+    accepted.models("diffusion", **model)
+    accepted.boundary_conditions("right", c_flux="[1 mol/(m^2*s)]")
+
+    refused = dualmesh.Problem({"mesh": mesh})
+    refused.models("diffusion", **model)
+    with pytest.raises(
+        dualmesh.InputError, match=r"boundary_conditions\.right\.c_flux: the formula gives the unit"
+    ):
+        refused.boundary_conditions("right", c_flux="[1 mol/m^4]")
+        refused.solve(report="none")
+
+
 def test_a_rate_of_the_wrong_unit_is_refused_with_its_key():
-    slab = dualmesh.problem(mesh={"segment": {"length": "1 m", "cells": 4}})
-    slab.model("trapping", **trapping_model(rate="trapping_rate*solute*release_rate"))
+    slab = dualmesh.Problem({"mesh": {"segment": {"length": "1 m", "cells": 4}}})
+    slab.models("trapping", **trapping_model(rate="trapping_rate*solute*release_rate"))
     slab.properties(
         diffusivity="1 m^2/s",
         trapping_rate={"unit": "1/s", "value": "1 1/s"},
@@ -192,8 +226,10 @@ def test_the_stored_amount_equals_the_amount_that_enters_through_the_boundary():
     the integral of an expression takes the average of the points of each cell, so on a uniform
     segment the two sum the same values with the same weights."""
     inflow = 1e-3
-    slab = dualmesh.problem(mesh={"segment": {"length": "1 m", "cells": 10}}, method="DMCDM")
-    slab.model(
+    slab = dualmesh.Problem(
+        {"mesh": {"segment": {"length": "1 m", "cells": 10}}, "method": "DMCDM"}
+    )
+    slab.models(
         "saturable_trapping",
         unknown={"solute": {"unit": "mol/m^3"}},
         states={
@@ -216,9 +252,9 @@ def test_the_stored_amount_equals_the_amount_that_enters_through_the_boundary():
     )
     slab.initial_conditions(solute="0 mol/m^3")
     slab.boundary_conditions("left", solute_flux="-1e-3 mol/(m^2*s)")
-    slab.time(end_time="100 s", initial_time_step="5 s")
-    slab.postprocessor("amount", integral="stored")
-    slab.postprocessor("solute_amount", integral="solute")
+    slab.time(end_time="100 s", time_step="5 s")
+    slab.postprocessors("amount", integral="stored")
+    slab.postprocessors("solute_amount", integral="solute")
     solution = slab.solve(report="none")
     # The postprocessors hold the start of the run and every accepted step.
     times = numpy.asarray(solution.output_times)
@@ -229,3 +265,44 @@ def test_the_stored_amount_equals_the_amount_that_enters_through_the_boundary():
     assert solution.unit("amount") == solution.unit("solute_amount")
     # The trap holds part of the amount.
     assert solution.postprocessor("solute_amount")[-1] < 0.9 * amount[-1]
+
+
+def test_a_number_of_the_input_is_a_bare_number_of_a_formula():
+    """A number written as a YAML or Python number is the bare number of a formula: an SI value
+    that takes the unit of its term. A source of 5 and of "5" solve the same problem, and so do
+    an expression {unit: 1/s, value: 2} and {unit: 1/s, value: "2"} that the source reads."""
+
+    def solved(source, rate=None):
+        square = dualmesh.Problem(
+            {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [4, 4]}}}
+        )
+        model = {
+            "unknown": {"solute": {"unit": "mol/m^3"}},
+            "storage": "solute",
+            "flux": "-[1 m^2/s]*grad(solute)",
+            "source": source,
+        }
+        if rate is not None:
+            model["expressions"] = {"decay": {"unit": "1/s", "value": rate}}
+        square.models("diffusion", **model)
+        for side in ("left", "right", "bottom", "top"):
+            square.boundary_conditions(side, solute="0 mol/m^3")
+        return numpy.asarray(square.solve(report="none").field("solute"))
+
+    assert numpy.array_equal(solved(5), solved("5"))
+    decaying = solved("5 - decay*solute", 2)
+    assert numpy.array_equal(decaying, solved("5 - decay*solute", "2"))
+    assert 0 < numpy.max(decaying) < numpy.max(solved(5))
+
+
+def test_a_model_declares_SI_units_where_it_is_given():
+    """The unknown of a model in mol/L is refused at its unit when the model is given, before a
+    boundary condition reads the unknown, since the values of a model are SI."""
+    square = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}}})
+    with pytest.raises(InputError, match=r"^models\.diffusion\.unknown\.solute\.unit: 'mol/L'"):
+        square.models(
+            "diffusion",
+            unknown={"solute": {"unit": "mol/L"}},
+            storage="solute",
+            flux="-[1 m^2/s]*grad(solute)",
+        )

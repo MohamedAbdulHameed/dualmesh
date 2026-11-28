@@ -48,9 +48,11 @@ def temperature_difference(Rayleigh_number: float) -> float:
 
 def cavity(Rayleigh_number: float, method: str | None = None):
     half = temperature_difference(Rayleigh_number) / 2.0
-    air = dualmesh.problem(
-        mesh={"file": str(Path(__file__).with_name("cavity.msh")), "length_unit": "mm"},
-        method=method,
+    air = dualmesh.Problem(
+        {
+            "mesh": {"file": str(Path(__file__).with_name("cavity.msh")), "length_unit": "mm"},
+            "method": method,
+        }
     )
     air.physics("fluid_dynamics")
     air.physics("heat_conduction")
@@ -67,12 +69,16 @@ def cavity(Rayleigh_number: float, method: str | None = None):
         air.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
     air.boundary_conditions("left", temperature=f"{300.0 + half!r} K")
     air.boundary_conditions("right", temperature=f"{300.0 - half!r} K")
-    air.postprocessor("heat_in", boundary_flux="heat_flux", boundary="left")
-    air.postprocessor("heat_out", boundary_flux="heat_flux", boundary="right")
+    air.postprocessors("heat_in", flow="heat_flux", boundary="left")
+    air.postprocessors("heat_out", flow="heat_flux", boundary="right")
     centre, length = ["50 mm", "0 mm"], ["50 mm", "100 mm"]
-    air.postprocessor("vertical", line="velocity_x", from_=centre, to=length, points=801)
-    air.postprocessor(
-        "horizontal", line="velocity_y", from_=centre[::-1], to=length[::-1], points=801
+    air.postprocessors(
+        "vertical", value="velocity_x", line={"from": centre, "to": length, "count": 801}
+    )
+    air.postprocessors(
+        "horizontal",
+        value="velocity_y",
+        line={"from": centre[::-1], "to": length[::-1], "count": 801},
     )
     air.output(file="natural_convection", fields=["velocity", "pressure", "temperature"])
     return air

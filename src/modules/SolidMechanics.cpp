@@ -114,7 +114,7 @@ smallStrain(Formulation f,
   }
 }
 
-/// The component of the equilibrium equation of @p variable: its place in 'displacements'.
+/// The component of the equilibrium equation of @p variable: its place in 'displacement'.
 int
 displacementComponent(const std::string & owner,
                       const std::string & variable,
@@ -210,17 +210,17 @@ anisotropicStress(Formulation f, ADReal * ee, const std::array<double, 36> & C, 
 void
 addDisplacementsParam(InputParameters & p, const std::string & what)
 {
-  p.addRequired("displacements",
+  p.addRequired("displacement",
                 ParameterKind::StringList,
                 "The displacement variables (m) in the order of the coordinate axes, for example "
                 "[u, v, w] in three dimensions. " +
                     what);
-  p.setModelVariables({"displacements"});
+  p.setModelVariables({"displacement"});
   p.addOptional("variable",
                 ParameterKind::Names,
                 std::vector<std::string>{},
                 "The variable whose equation this object assembles. Default: every one of "
-                "'displacements', each with an object of its own, so that one call covers every "
+                "'displacement', each with an object of its own, so that one call covers every "
                 "component. Give it for an object whose variable is a Lagrange multiplier "
                 "(mortar_contact, normal_displacement) and for cohesive_zone, which acts on "
                 "every displacement from one object.");
@@ -279,7 +279,7 @@ public:
 
   explicit StressDivergence(const InputParameters & p)
       : Kernel(p),
-        _component(displacementComponent(name(), variableName(), p.getStringList("displacements"))),
+        _component(displacementComponent(name(), variableName(), p.getStringList("displacement"))),
         _thickness(p.getReal("thickness")), _hoop(p.getBool("axisymmetric_hoop_term"))
   {
   }
@@ -375,19 +375,21 @@ public:
     p.setClassDescription(
         "The damage equation of phase-field fracture with the AT2 functional of Ambrosio and "
         "Tortorelli, -div(G_c l grad d) + (G_c/l) d = 2 (1 - d) psi_max, for the damage d "
-        "(dimensionless, 0 intact and 1 broken). Here G_c is the toughness, l the length of the "
-        "diffuse crack and psi_max (J/m^3) the property fracture_driving_energy of the stress "
+        "(dimensionless, 0 intact and 1 broken). Here G_c is the fracture_energy, l the "
+        "phase_field_length of the diffuse crack and psi_max (J/m^3) the property "
+        "fracture_driving_energy of the stress "
         "object, the largest tensile elastic energy per unit volume the point has had. In the balance law dm/dt + div F = s of d, the flux is F = -G_c l grad d and the source "
         "is s = 2 (1 - d) psi_max - (G_c/l) d. A crack costs the energy G_c per unit area.");
     p.addRequired(
-        "toughness", ParameterKind::Real, "The critical energy release rate G_c (J/m^2).");
-    p.setRange("toughness", ParameterRange::Positive);
-    p.addRequired("length", ParameterKind::Real, "The length l (m) of the diffuse crack.");
-    p.setRange("length", ParameterRange::Positive);
+        "fracture_energy", ParameterKind::Real, "The critical energy release rate G_c (J/m^2).");
+    p.setRange("fracture_energy", ParameterRange::Positive);
+    p.addRequired(
+        "phase_field_length", ParameterKind::Real, "The length l (m) of the diffuse crack.");
+    p.setRange("phase_field_length", ParameterRange::Positive);
     return p;
   }
   explicit PhaseFieldDamage(const InputParameters & p)
-      : Kernel(p), _Gc(p.getReal("toughness")), _l(p.getReal("length"))
+      : Kernel(p), _Gc(p.getReal("fracture_energy")), _l(p.getReal("phase_field_length"))
   {
   }
   void initialSetup(Problem & problem) override
@@ -487,7 +489,8 @@ public:
         "component u_i, with K the stiffness matrix and v the velocity. In the balance law dm/dt "
         "+ div F = s of u_i, the flux is F = -b H (C : d(epsilon)/dt)_i, the row i of the stress "
         "rate times the coefficient b and the thickness H. C is the elastic stiffness of small "
-        "strain, isotropic or given by 'stiffness', and d(epsilon)/dt the strain rate of the "
+        "strain, isotropic or given by 'elastic_stiffness', and d(epsilon)/dt the strain rate of "
+        "the "
         "velocity that the time scheme gives. In axisymmetric problems the radial equation also "
         "has the hoop source, as in stress_divergence. With second_time_derivative (the inertia "
         "rho d2u/dt2, rho the density) and time_derivative with the coefficient a rho, it gives "
@@ -499,18 +502,20 @@ public:
                   ParameterKind::String,
                   "The formulation of the solid, as small_strain_stress takes it: plane_stress, "
                   "plane_strain, axisymmetric or three_dimensional.");
-    p.addRequired("coefficient", ParameterKind::Real, "The damping coefficient b (s).");
-    p.setRange("coefficient", ParameterRange::NonNegative);
-    p.addOptional("youngs_modulus",
+    p.addRequired("Rayleigh_stiffness_coefficient",
+                  ParameterKind::Real,
+                  "The coefficient b (s) of the stiffness in Rayleigh damping.");
+    p.setRange("Rayleigh_stiffness_coefficient", ParameterRange::NonNegative);
+    p.addOptional("Young_modulus",
                   ParameterKind::Function,
-                  std::string("youngs_modulus"),
+                  std::string("Young_modulus"),
                   "Young's modulus E (Pa), in any form that small_strain_stress takes. Default: "
-                  "the property youngs_modulus, the one small_strain_stress reads by default.");
-    p.addOptional("poissons_ratio",
+                  "the property Young_modulus, the one small_strain_stress reads by default.");
+    p.addOptional("Poisson_ratio",
                   ParameterKind::Function,
-                  std::string("poissons_ratio"),
+                  std::string("Poisson_ratio"),
                   "Poisson's ratio nu (dimensionless), in any form that small_strain_stress takes. "
-                  "Default: the property poissons_ratio, the one small_strain_stress reads by "
+                  "Default: the property Poisson_ratio, the one small_strain_stress reads by "
                   "default.");
     p.addOptional("thickness",
                   ParameterKind::Real,
@@ -518,20 +523,20 @@ public:
                   "The out-of-plane thickness H (m) of a plane problem, as stress_divergence "
                   "takes it. Default 1, the default of stress_divergence.");
     p.setRange("thickness", ParameterRange::Positive);
-    p.addOptional("stiffness",
+    p.addOptional("elastic_stiffness",
                   ParameterKind::RealList,
                   std::vector<double>{},
                   "An anisotropic stiffness C (Pa), 36 values as small_strain_stress takes them, "
-                  "in place of youngs_modulus and poissons_ratio. Default none: the isotropic "
-                  "stiffness of youngs_modulus and poissons_ratio.");
+                  "in place of Young_modulus and Poisson_ratio. Default none: the isotropic "
+                  "stiffness of Young_modulus and Poisson_ratio.");
     return p;
   }
 
   explicit StiffnessDamping(const InputParameters & p)
       : Kernel(p),
-        _component(displacementComponent(name(), variableName(), p.getStringList("displacements"))),
+        _component(displacementComponent(name(), variableName(), p.getStringList("displacement"))),
         _formulation(formulationFromName(name(), p.getString("formulation"))),
-        _b(p.getReal("coefficient")), _thickness(p.getReal("thickness"))
+        _b(p.getReal("Rayleigh_stiffness_coefficient")), _thickness(p.getReal("thickness"))
   {
     if (_formulation == Formulation::AxisymmetricOneD)
       throw InputError("'" + name() +
@@ -547,11 +552,11 @@ public:
       throw InputError("'" + name() +
                        "': thickness is the out-of-plane thickness of a plane problem. A "
                        "three-dimensional or axisymmetric problem has none, so leave it at 1.");
-    const auto stiffness = p.getRealList("stiffness");
+    const auto stiffness = p.getRealList("elastic_stiffness");
     if (!stiffness.empty())
     {
       if (stiffness.size() != 36)
-        throw InputError("'" + name() + "': stiffness takes 36 values.");
+        throw InputError("'" + name() + "': elastic_stiffness takes 36 values.");
       std::copy(stiffness.begin(), stiffness.end(), _stiffness.begin());
       _anisotropic = true;
     }
@@ -560,12 +565,12 @@ public:
   void initialSetup(Problem & problem) override
   {
     Kernel::initialSetup(problem);
-    for (const auto & d : _params.getStringList("displacements"))
+    for (const auto & d : _params.getStringList("displacement"))
       _disp.push_back(problem.variableIndex(d));
     if (!_anisotropic)
     {
-      _E.setup(problem, _params, "youngs_modulus", name());
-      _nu.setup(problem, _params, "poissons_ratio", name());
+      _E.setup(problem, _params, "Young_modulus", name());
+      _nu.setup(problem, _params, "Poisson_ratio", name());
     }
   }
 
@@ -641,18 +646,18 @@ SmallStrainStress::validParams()
       "ratio are constants, functions, properties or expressions. The formulations are "
       "plane_stress (a thin body free to contract through its thickness, sigma_zz = 0), "
       "plane_strain (a long body restrained along its axis), generalized_plane_strain (a long "
-      "body whose uniform axial strain is an unknown, 'out_of_plane_strain'), axisymmetric (a "
+      "body whose uniform axial strain is an unknown, the variable 'strain_zz'), axisymmetric (a "
       "body of revolution on an (r, z) mesh), axisymmetric_1d (a radial slice of a long body "
-      "of revolution, whose uniform axial strain is 'axial_strain') and three_dimensional. A "
+      "of revolution, whose uniform axial strain 'strain_zz' is given) and three_dimensional. A "
       "thermal strain is an eigenstrain, for example of thermal_expansion_eigenstrain. "
       "Declares 'stress', 'strain' and 'elastic_strain' in the Voigt order xx, yy, zz, yz, xz, "
       "xy, with engineering shear strains and tensor shear stresses. In an axisymmetric "
       "formulation, x, y and z stand for r, z and the hoop direction theta. Also declares "
-      "'volumetric_strain', 'von_mises_stress' and 'deformation_gradient', with creep "
+      "'volumetric_strain', 'von_Mises_stress' and 'deformation_gradient', with creep "
       "'creep_strain' and 'equivalent_creep_strain', with plasticity 'plastic_strain', "
       "'equivalent_plastic_strain' and 'back_stress', and with damage "
       "'fracture_driving_energy'.");
-  p.addRequired("displacements",
+  p.addRequired("displacement",
                 ParameterKind::StringList,
                 "The displacement variables (m): two in a plane or axisymmetric problem (the "
                 "radial and the axial one in the axisymmetric case), three in three "
@@ -662,52 +667,52 @@ SmallStrainStress::validParams()
                 "The idealization of the body: plane_stress, plane_strain, "
                 "generalized_plane_strain, axisymmetric, axisymmetric_1d or "
                 "three_dimensional.");
-  p.addOptional("youngs_modulus",
+  p.addOptional("Young_modulus",
                 ParameterKind::Function,
-                std::string("youngs_modulus"),
+                std::string("Young_modulus"),
                 "Young's modulus E (Pa): a constant, a registered function, the name of a "
                 "property, or an expression of the fields, x, y, z, t, the functions and the "
-                "properties. Default: the property youngs_modulus, which a property object such "
+                "properties. Default: the property Young_modulus, which a property object such "
                 "as constant or parsed declares, because no number suits every material.");
-  p.addOptional("poissons_ratio",
+  p.addOptional("Poisson_ratio",
                 ParameterKind::Function,
-                std::string("poissons_ratio"),
+                std::string("Poisson_ratio"),
                 "Poisson's ratio nu (dimensionless), with -1 < nu < 1/2: a constant, a "
                 "registered function, the name of a property, or an expression. Default: the "
-                "property poissons_ratio, which a property object such as constant or parsed "
+                "property Poisson_ratio, which a property object such as constant or parsed "
                 "declares, because no number suits every material.");
   p.addOptional("eigenstrain_names",
                 ParameterKind::StringList,
                 std::vector<std::string>{},
                 "Names of the six-component eigenstrain properties to subtract from the strain. "
                 "Default none: no eigenstrain.");
-  p.addOptional("axial_strain",
+  p.addOptional("strain_zz",
                 ParameterKind::Function,
                 0.0,
-                "The uniform axial strain epsilon_zz (dimensionless) of the axisymmetric_1d "
-                "formulation, a constant or a function. Default 0: the body is held at its "
+                "The uniform axial strain epsilon_zz (dimensionless). With formulation = "
+                "axisymmetric_1d, its value, a constant or a function. With formulation = "
+                "generalized_plane_strain, the name of its variable, one unknown for the whole "
+                "body (a uniform_field), whose equation (out_of_plane_stress) sets the axial "
+                "force the section carries, which that formulation requires. The other "
+                "formulations do not use it. Default 0: a body of axisymmetric_1d held at its "
                 "length.");
-  p.addOptional("creep_model",
-                ParameterKind::String,
-                std::string("none"),
-                "Creep of the material: none, or parsed for the rate given by 'creep_rate'. The "
-                "creep strain is integrated by the backward Euler method with a radial return "
-                "on the von Mises stress, and kept as a history at every integration point. "
-                "Default none: no creep.");
   p.addOptional("creep_rate",
                 ParameterKind::String,
                 std::string(""),
-                "With creep_model = parsed, the equivalent creep strain rate (1/s), as an "
-                "expression of von_mises_stress (Pa), temperature (K), grain_size (m), the time "
+                "Creep of the material: the equivalent creep strain rate (1/s), as an "
+                "expression of von_Mises_stress (Pa), temperature (K), grain_size (m), the time "
                 "t (s), for primary creep by time hardening, equivalent_creep_strain, for strain "
-                "hardening, taken at the end of the step, and the constants of "
-                "'creep_constants'. It is differentiated automatically, so the Jacobian of the "
-                "return mapping is exact. It must not be negative. Default empty, because "
-                "creep_model = none needs no rate.");
-  p.addOptional("creep_constants",
+                "hardening, taken at the end of the step, and the constants of 'constants'. It is "
+                "differentiated automatically, so the Jacobian of the return mapping is exact. It "
+                "must not be negative. The creep strain is integrated by the backward Euler "
+                "method with a radial return on the von Mises stress, and kept as a history at "
+                "every integration point. The factor property_factors.creep_rate scales the rate. "
+                "Default empty: no creep.");
+  p.addOptional("constants",
                 ParameterKind::RealMap,
                 RealMap{},
-                "Named constants that 'creep_rate' uses, as name -> value. Default none.");
+                "Named constants that 'creep_rate' and 'yield_stress' use, as name -> value, one "
+                "value per name. Default none.");
   p.addOptional("temperature",
                 ParameterKind::String,
                 std::string(""),
@@ -720,18 +725,6 @@ SmallStrainStress::validParams()
                 "Grain size (m) of the material, the grain diameter. A mean linear intercept L "
                 "corresponds to the grain size 1.56 L. Required when the parsed creep rate "
                 "uses grain_size.");
-  p.addOptional("creep_rate_factor",
-                ParameterKind::Real,
-                1.0,
-                "Factor (dimensionless, not negative) on the creep rate, for sensitivity and "
-                "uncertainty studies. Default 1: the creep rate as given.");
-  p.addOptional("out_of_plane_strain",
-                ParameterKind::String,
-                std::string(""),
-                "With formulation = generalized_plane_strain, the variable of the uniform axial "
-                "strain epsilon_zz, one unknown for the whole body (a uniform_field), whose "
-                "equation (out_of_plane_stress) sets the axial force the section carries. "
-                "Required with generalized_plane_strain, and unused by the other formulations.");
   p.addOptional("viscous_shear_moduli",
                 ParameterKind::RealList,
                 std::vector<double>{},
@@ -768,14 +761,10 @@ SmallStrainStress::validParams()
                 std::string(""),
                 "Von Mises (J2) plasticity: the yield stress (Pa), as an expression of "
                 "equivalent_plastic_strain, temperature (K) and the constants of "
-                "'plasticity_constants', which gives the isotropic hardening. A number gives "
+                "'constants', which gives the isotropic hardening. A number gives "
                 "perfect plasticity. The plastic strain is integrated by the backward Euler "
                 "method with a radial return, with creep in the same return. Default empty: no "
                 "plasticity.");
-  p.addOptional("plasticity_constants",
-                ParameterKind::RealMap,
-                RealMap{},
-                "Named constants that 'yield_stress' uses, as name -> value. Default none.");
   p.addOptional("kinematic_hardening_moduli",
                 ParameterKind::RealList,
                 std::vector<double>{},
@@ -783,29 +772,29 @@ SmallStrainStress::validParams()
                 "law of Armstrong and Frederick, or of Chaboche with several: dX_k = (2/3) C_k "
                 "d(epsilon_p) - gamma_k X_k dp, with epsilon_p the plastic strain and p the "
                 "equivalent plastic strain. Not available with creep, an anisotropic stiffness "
-                "or hill_coefficients. Default none: isotropic hardening only.");
+                "or Hill_coefficients. Default none: isotropic hardening only.");
   p.addOptional("dynamic_recovery",
                 ParameterKind::RealList,
                 std::vector<double>{},
                 "The dynamic recovery gamma_k (dimensionless) of each back stress. Default 0 "
                 "for each: the linear kinematic hardening of Prager.");
-  p.addOptional("stiffness",
+  p.addOptional("elastic_stiffness",
                 ParameterKind::RealList,
                 std::vector<double>{},
                 "An anisotropic material: the 6 x 6 stiffness C (Pa) in the global axes and the "
                 "Voigt order xx, yy, zz, yz, xz, xy, with engineering shear strains, row by row "
-                "(36 values), in place of youngs_modulus and poissons_ratio. It must be "
+                "(36 values), in place of Young_modulus and Poisson_ratio. It must be "
                 "symmetric and positive definite. Default none: the isotropic stiffness of "
-                "youngs_modulus and poissons_ratio.");
+                "Young_modulus and Poisson_ratio.");
   p.addOptional(
-      "hill_coefficients",
+      "Hill_coefficients",
       ParameterKind::RealList,
       std::vector<double>{},
       "Hill's anisotropic equivalent stress sqrt(sigma . L_H sigma) for creep and "
       "plasticity, with L_H the 6 x 6 Hill matrix (dimensionless) in the global axes and the "
       "Voigt order, with tensor shear stresses, row by row (36 values). With it the "
       "creep rate and the yield stress read this equivalent stress as "
-      "von_mises_stress, and the inelastic flow is normal to it. It needs creep or "
+      "von_Mises_stress, and the inelastic flow is normal to it. It needs creep or "
       "plasticity. Default none: the von Mises stress.");
   return p;
 }
@@ -827,37 +816,30 @@ void
 SmallStrainStress::checkModuli(const InputParameters & p) const
 {
   // A constant is checked now, and a property or an expression where it is used.
-  if (const auto * E = std::get_if<double>(&p.getRaw("youngs_modulus")); E && !(*E > 0.0))
-    throw InputError("'" + name() + "': youngs_modulus must be positive.");
-  if (const auto * nu = std::get_if<double>(&p.getRaw("poissons_ratio"));
+  if (const auto * E = std::get_if<double>(&p.getRaw("Young_modulus")); E && !(*E > 0.0))
+    throw InputError("'" + name() + "': Young_modulus must be positive.");
+  if (const auto * nu = std::get_if<double>(&p.getRaw("Poisson_ratio"));
       nu && !(*nu > -1.0 && *nu < 0.5))
-    throw InputError("'" + name() + "': poissons_ratio must lie in (-1, 0.5).");
+    throw InputError("'" + name() + "': Poisson_ratio must lie in (-1, 0.5).");
 }
 
 void
 SmallStrainStress::parseCreep(const InputParameters & p)
 {
-  const auto c = p.getString("creep_model");
-  if (c != "none" && c != "parsed")
-    throw InputError("'" + name() + "': unknown creep_model '" + c + "' (none, parsed).");
-  if (c == "parsed")
+  const auto text = p.getString("creep_rate");
+  if (!text.empty())
   {
-    const auto text = p.getString("creep_rate");
-    if (text.empty())
-      throw InputError("'" + name() + "': creep_model = parsed needs 'creep_rate'.");
     std::vector<std::string> names = {
-        "von_mises_stress", "temperature", "grain_size", "t", "equivalent_creep_strain"};
-    for (const auto & [constant, value] : p.getRealMap("creep_constants"))
+        "von_Mises_stress", "temperature", "grain_size", "t", "equivalent_creep_strain"};
+    for (const auto & [constant, value] : p.getRealMap("constants"))
     {
       names.push_back(constant);
       _creep_constants.push_back(value);
     }
     if (names.size() > 32)
-      throw InputError("'" + name() + "': too many creep constants (at most 27).");
+      throw InputError("'" + name() + "': too many constants for the creep rate (at most 27).");
     _creep_expression = std::make_shared<ParsedExpression>(text, names);
   }
-  else if (p.isSetByUser("creep_rate"))
-    throw InputError("'" + name() + "': 'creep_rate' is used only with creep_model = parsed.");
   // The grain size is required only when the creep rate reads it (the argument 2 of the parsed
   // creep rate).
   if (creeps() && _creep_expression->uses(2) && !p.isSet("grain_size"))
@@ -867,9 +849,13 @@ SmallStrainStress::parseCreep(const InputParameters & p)
   if (p.isSet("grain_size") && !(p.getReal("grain_size") > 0.0))
     throw InputError("'" + name() + "': grain_size must be positive.");
   _grain = p.isSet("grain_size") ? p.getReal("grain_size") : 0.0;
-  _creep_factor = p.getReal("creep_rate_factor");
+  const auto factors = p.getRealMap("property_factors");
+  const auto factor = factors.find("creep_rate");
+  _creep_factor = factor == factors.end() ? 1.0 : factor->second;
   if (!(_creep_factor >= 0.0))
-    throw InputError("'" + name() + "': creep_rate_factor must not be negative.");
+    throw InputError("'" + name() + "': the factor of creep_rate must not be negative.");
+  if (factor != factors.end() && !creeps())
+    throw InputError("'" + name() + "': a factor of creep_rate needs a 'creep_rate'.");
 }
 
 void
@@ -880,13 +866,13 @@ SmallStrainStress::parsePlasticity(const InputParameters & p)
   if (_plastic)
   {
     std::vector<std::string> names = {"equivalent_plastic_strain", "temperature"};
-    for (const auto & [constant, value] : p.getRealMap("plasticity_constants"))
+    for (const auto & [constant, value] : p.getRealMap("constants"))
     {
       names.push_back(constant);
       _plasticity_constants.push_back(value);
     }
     if (names.size() > 32)
-      throw InputError("'" + name() + "': too many plasticity constants (at most 30).");
+      throw InputError("'" + name() + "': too many constants for the yield stress (at most 30).");
     _yield_expression = std::make_shared<ParsedExpression>(yield, names);
   }
   const auto moduli = p.getRealList("kinematic_hardening_moduli");
@@ -945,7 +931,7 @@ SmallStrainStress::parseDamage(const InputParameters & p)
   if (_cracking &&
       (_formulation == Formulation::PlaneStress || _formulation == Formulation::ThreeDimensional ||
        _formulation == Formulation::AxisymmetricOneD || inelastic() || !_viscous.empty() ||
-       !p.getRealList("stiffness").empty()))
+       !p.getRealList("elastic_stiffness").empty()))
     throw InputError("'" + name() +
                      "': phase-field fracture is available for an elastic "
                      "isotropic material in plane strain, generalized plane "
@@ -955,17 +941,18 @@ SmallStrainStress::parseDamage(const InputParameters & p)
 void
 SmallStrainStress::parseStiffness(const InputParameters & p)
 {
-  const auto stiffness = p.getRealList("stiffness");
+  const auto stiffness = p.getRealList("elastic_stiffness");
   if (stiffness.empty())
     return;
   if (stiffness.size() != 36)
-    throw InputError("'" + name() + "': stiffness takes 36 values, the 6 x 6 matrix row by row.");
-  if (p.isSetByUser("youngs_modulus") || p.isSetByUser("poissons_ratio"))
     throw InputError("'" + name() +
-                     "': give the stiffness or youngs_modulus and "
-                     "poissons_ratio, not both.");
+                     "': elastic_stiffness takes 36 values, the 6 x 6 matrix row by row.");
+  if (p.isSetByUser("Young_modulus") || p.isSetByUser("Poisson_ratio"))
+    throw InputError("'" + name() +
+                     "': give the elastic_stiffness or Young_modulus and "
+                     "Poisson_ratio, not both.");
   std::copy(stiffness.begin(), stiffness.end(), _stiffness.begin());
-  checkSymmetricPositive(_stiffness, "stiffness");
+  checkSymmetricPositive(_stiffness, "elastic_stiffness");
   _anisotropic = true;
 }
 
@@ -979,16 +966,16 @@ SmallStrainStress::parseHill(const InputParameters & p)
       _hill[6 * i + j] = i == j ? 1.0 : -0.5;
     _hill[6 * (i + 3) + i + 3] = 3.0;
   }
-  const auto hill = p.getRealList("hill_coefficients");
+  const auto hill = p.getRealList("Hill_coefficients");
   if (hill.empty())
     return;
   if (hill.size() != 36)
     throw InputError("'" + name() +
-                     "': hill_coefficients takes 36 values, the 6 x 6 matrix "
+                     "': Hill_coefficients takes 36 values, the 6 x 6 matrix "
                      "row by row.");
   if (!inelastic())
     throw InputError("'" + name() +
-                     "': hill_coefficients is the equivalent stress of creep "
+                     "': Hill_coefficients is the equivalent stress of creep "
                      "and plasticity. Give one of them.");
   if (!_hardening.empty())
     throw InputError("'" + name() +
@@ -1031,7 +1018,7 @@ SmallStrainStress::initialSetup(Problem & problem)
     throw InputError("'" + name() + "': a " + (creep_reads ? "creep_rate" : "yield_stress") +
                      " that uses temperature needs 'temperature'.");
   _disp.clear();
-  for (const auto & n : _params.getStringList("displacements"))
+  for (const auto & n : _params.getStringList("displacement"))
     _disp.push_back(problem.variableIndex(n));
   const int expected = formulationDimension(_formulation);
   const std::string formulation = _params.getString("formulation");
@@ -1049,37 +1036,42 @@ SmallStrainStress::initialSetup(Problem & problem)
                           ? "is Cartesian, and the problem has axisymmetric coordinates. Use "
                             "the axisymmetric formulation."
                           : "needs coordinates = 'axisymmetric'."));
-  _axial = getFunction(problem, "axial_strain");
   if (_cracking)
     _damage = coupledVariable(problem, "damage");
+  // The strain_zz of generalized plane strain is a variable, and that of the other formulations
+  // a value.
   if (_formulation == Formulation::GeneralizedPlaneStrain)
   {
-    if (_params.getString("out_of_plane_strain").empty())
+    const auto * variable = std::get_if<std::string>(&_params.getRaw("strain_zz"));
+    if (!variable || variable->empty())
       throw InputError("'" + name() +
-                       "': generalized_plane_strain needs the variable "
-                       "'out_of_plane_strain'.");
-    _out_of_plane = coupledVariable(problem, "out_of_plane_strain");
+                       "': generalized_plane_strain needs 'strain_zz', the variable of the "
+                       "uniform axial strain.");
+    _out_of_plane = problem.variableIndex(*variable);
+    _axial = std::make_shared<ConstantFunction>(0.0);
   }
+  else
+    _axial = getFunction(problem, "strain_zz");
   auto & reg = problem.propertyRegistry();
   _registry = &reg;
-  if (!_anisotropic && !_params.isSetByUser("youngs_modulus") && !reg.has("youngs_modulus"))
+  if (!_anisotropic && !_params.isSetByUser("Young_modulus") && !reg.has("Young_modulus"))
     throw InputError("'" + name() +
                      "': Young's modulus is not given, and no property object declares the "
-                     "property youngs_modulus. Give youngs_modulus (Pa), or add a property "
+                     "property Young_modulus. Give Young_modulus (Pa), or add a property "
                      "object that declares it, such as constant or parsed.");
-  if (!_anisotropic && !_params.isSetByUser("poissons_ratio") && !reg.has("poissons_ratio"))
+  if (!_anisotropic && !_params.isSetByUser("Poisson_ratio") && !reg.has("Poisson_ratio"))
     throw InputError("'" + name() +
                      "': Poisson's ratio is not given, and no property object declares the "
-                     "property poissons_ratio. Give poissons_ratio, or add a property object "
+                     "property Poisson_ratio. Give Poisson_ratio, or add a property object "
                      "that declares it, such as constant or parsed.");
   if (!_anisotropic)
   {
-    _E.setup(problem, _params, "youngs_modulus", name());
-    _nu.setup(problem, _params, "poissons_ratio", name());
+    _E.setup(problem, _params, "Young_modulus", name());
+    _nu.setup(problem, _params, "Poisson_ratio", name());
   }
   // Constant moduli are turned into the Lame constants once.
-  const auto * E = std::get_if<double>(&_params.getRaw("youngs_modulus"));
-  const auto * nu = std::get_if<double>(&_params.getRaw("poissons_ratio"));
+  const auto * E = std::get_if<double>(&_params.getRaw("Young_modulus"));
+  const auto * nu = std::get_if<double>(&_params.getRaw("Poisson_ratio"));
   _constant_moduli = E && nu;
   if (_constant_moduli)
   {
@@ -1099,7 +1091,7 @@ SmallStrainStress::declareProperties(PropertyRegistry & r)
   _strain = r.declare("strain", 6);
   _elastic = r.declare("elastic_strain", 6);
   _volumetric = r.declare("volumetric_strain", 1);
-  _vm = r.declare("von_mises_stress", 1);
+  _vm = r.declare("von_Mises_stress", 1);
   _F_prop = r.declare("deformation_gradient", 9);
   if (creeps())
   {
@@ -1413,7 +1405,7 @@ public:
     p.addRequired("stress_free_temperature",
                   ParameterKind::Real,
                   "Temperature T_0 (K) at which the thermal strain is zero.");
-    p.addRequired("eigenstrain_name",
+    p.addRequired("property_name",
                   ParameterKind::String,
                   "Name of the eigenstrain property this object declares. List it in the "
                   "eigenstrain_names of the stress object.");
@@ -1431,7 +1423,7 @@ public:
   }
   void declareProperties(PropertyRegistry & r) override
   {
-    _prop = r.declare(_params.getString("eigenstrain_name"), 6);
+    _prop = r.declare(_params.getString("property_name"), 6);
   }
   void computeProperties(QpContext & ctx) const override
   {
@@ -1457,10 +1449,11 @@ public:
     p.setClassDescription(
         "Prescribed component of the surface traction (Pa) on a boundary. The component is that "
         "of the displacement named by 'variable', and a list of variables adds one object per "
-        "variable. Give the load either as the traction itself or as the total force on the "
-        "boundary, which is then spread uniformly over its area. In a plane problem the traction "
-        "is multiplied by the thickness of the stress_divergence kernel of the same variable.");
-    p.addOptional("traction",
+        "variable. Give the load either as the traction itself, 'value', or as the total force "
+        "on the boundary, which is then spread uniformly over its area. In a plane problem the "
+        "traction is multiplied by the thickness of the stress_divergence kernel of the same "
+        "variable.");
+    p.addOptional("value",
                   ParameterKind::Function,
                   0.0,
                   "The traction component t_i (Pa) along the axis of 'variable': a constant, a "
@@ -1476,7 +1469,7 @@ public:
                   "the uniform traction F/A, with A (m^2) the area of the boundary, which carries "
                   "the factor 2 pi r in an axisymmetric problem. In a plane problem A is the "
                   "length of the boundary times the thickness, so that F is the force on the whole "
-                  "thickness. Give either 'traction' or 'total_force'. Default 0: no load.");
+                  "thickness. Give either 'value' or 'total_force'. Default 0: no load.");
     return p;
   }
   explicit TractionBC(const InputParameters & p) : IntegratedBC(p) {}
@@ -1485,11 +1478,11 @@ public:
     IntegratedBC::initialSetup(problem);
     _thickness = planeThickness(problem, variableName(), name());
     const bool by_force = _params.isSetByUser("total_force");
-    if (by_force && _params.isSetByUser("traction"))
-      throw InputError("traction '" + _name + "': give only one of 'traction' and 'total_force'.");
+    if (by_force && _params.isSetByUser("value"))
+      throw InputError("traction '" + _name + "': give only one of 'value' and 'total_force'.");
     if (!by_force)
     {
-      _t.setup(problem, _params, "traction", name());
+      _t.setup(problem, _params, "value", name());
       _factor = _thickness;
       return;
     }
@@ -1551,7 +1544,7 @@ public:
         "'variable', it acts on every displacement. In a plane problem the pressure is "
         "multiplied by the thickness of the stress_divergence kernel of the same variable.");
     addDisplacementsParam(p, "The pressure acts on the component of 'variable'.");
-    p.addOptional("pressure",
+    p.addOptional("value",
                   ParameterKind::Function,
                   0.0,
                   "The pressure p (Pa): a constant, a registered function, or an expression of the "
@@ -1568,14 +1561,14 @@ public:
   }
   explicit PressureBC(const InputParameters & p)
       : IntegratedBC(p),
-        _component(displacementComponent(name(), variableName(), p.getStringList("displacements")))
+        _component(displacementComponent(name(), variableName(), p.getStringList("displacement")))
   {
   }
   void initialSetup(Problem & problem) override
   {
     IntegratedBC::initialSetup(problem);
     _thickness = planeThickness(problem, variableName(), name());
-    _p.setup(problem, _params, "pressure", name());
+    _p.setup(problem, _params, "value", name());
     _F = deformation::propertyId(problem, _params, name());
   }
   ADReal computeBoundaryFlux(const QpContext & ctx) const override

@@ -62,9 +62,9 @@ class GeneralFormPDE(Physics):
 
     ``equations`` holds the equations as text, for example
     ``"rho*cp*dT/dt = div(k*grad(T)) + q"``, in the language that
-    :doc:`/user_guide/equations` defines.  The coefficients ``m``, ``d``,
-    ``c``, ``alpha``, ``gamma``, ``beta``, ``a`` and ``f`` give instead the
-    equation of a scalar field :math:`u`
+    :doc:`/user_guide/equations` defines.  The coefficients ``inertia`` (:math:`m`),
+    ``storage`` (:math:`d`), ``c``, ``alpha``, ``gamma``, ``beta``, ``a`` and ``f`` give instead
+    the equation of a scalar field :math:`u`
 
     .. math::
 
@@ -93,15 +93,15 @@ class GeneralFormPDE(Physics):
     )
     equations: str | Sequence[str] | Mapping[str, str] = parameter(
         (),
-        description="The equations as text, one per field: one text, a list that is matched to the fields by the time derivative, then by the second derivative, then by the field left over, or a dict field -> equation. Default none: the equations come from the coefficients m, d, c, alpha, gamma, beta, a and f.",
+        description="The equations as text, one per field: one text, a list that is matched to the fields by the time derivative, then by the second derivative, then by the field left over, or a dict field -> equation. Default none: the equations come from the coefficients inertia, storage, c, alpha, gamma, beta, a and f.",
     )
-    m: object = parameter(
+    inertia: object = parameter(
         None,
-        description="Mass coefficient m of d2u/dt2. Default none: no second time derivative.",
+        description="Inertia coefficient m of d2u/dt2. Default none: no second time derivative.",
     )
-    d: object = parameter(
+    storage: object = parameter(
         None,
-        description="Damping or mass coefficient d of du/dt. Default none: no first time derivative.",
+        description="Storage coefficient d of du/dt, a damping or a capacity. Default none: no first time derivative.",
     )
     c: object = parameter(
         None,
@@ -137,7 +137,16 @@ class GeneralFormPDE(Physics):
     )
     _definitions: Mapping[str, object] = parameter(default_factory=dict)
 
-    _COEFFICIENTS: ClassVar[tuple] = ("m", "d", "c", "alpha", "gamma", "beta", "a", "f")
+    _COEFFICIENTS: ClassVar[tuple] = (
+        "inertia",
+        "storage",
+        "c",
+        "alpha",
+        "gamma",
+        "beta",
+        "a",
+        "f",
+    )
 
     def __post_init__(self):
         where = "general_form_PDE"
@@ -262,7 +271,7 @@ class GeneralFormPDE(Physics):
 
     def _attach(self, problem) -> None:
         self._problem = problem
-        self._resolve(problem.coordinates, problem.mesh.space_dimension)
+        self._resolve(problem.coordinate_system, problem.mesh.space_dimension)
         super()._attach(problem)
 
     def variable_names(self) -> list[str]:
@@ -424,7 +433,8 @@ class GeneralFormPDE(Physics):
 
 def _coefficient_equation(u: str, coefficients: dict) -> str | None:
     """The equation of the scalar field ``u`` of its coefficients, as text:
-    m d2u/dt2 + d du/dt + div(-c grad u - alpha u + gamma) + beta . grad u + a u = f."""
+    m d2u/dt2 + d du/dt + div(-c grad u - alpha u + gamma) + beta . grad u + a u = f, with m
+    the inertia and d the storage."""
 
     def text(value):
         if isinstance(value, (list, tuple)):
@@ -436,10 +446,10 @@ def _coefficient_equation(u: str, coefficients: dict) -> str | None:
         return list(value.items()) if isinstance(value, Mapping) else [(u, value)]
 
     left, flux = [], []
-    if coefficients.get("m") is not None:
-        left.append(f"{text(coefficients['m'])}*d2{u}/dt2")
-    if coefficients.get("d") is not None:
-        left.append(f"{text(coefficients['d'])}*d{u}/dt")
+    if coefficients.get("inertia") is not None:
+        left.append(f"{text(coefficients['inertia'])}*d2{u}/dt2")
+    if coefficients.get("storage") is not None:
+        left.append(f"{text(coefficients['storage'])}*d{u}/dt")
     for w, c in coupled(coefficients["c"]) if coefficients.get("c") is not None else []:
         if isinstance(c, (list, tuple)):
             size = round(len(c) ** 0.5)

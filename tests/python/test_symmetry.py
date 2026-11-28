@@ -4,9 +4,10 @@
 A problem whose domain, mesh, data and conditions are symmetric under a mirror or a point
 reflection has a solution with the same symmetry: a scalar and the velocity component along the
 mirror are even, the component across it is odd.  The discretisation keeps it exactly on a
-symmetric mesh, which the tests check to round-off.  The triangles take diagonal="alternate",
-which a user gives to make a triangulation symmetric (the default draws every diagonal the same
-way, and the mesh then has no mirror symmetry).
+symmetric mesh, which the tests check to round-off.  The triangles take diagonal="alternate"
+of the mesh generator, which a user gives to make a triangulation symmetric (the default draws
+every diagonal the same way, and the mesh then has no mirror symmetry), and the problem of the
+input tree reads them, and the quadratic cells, from a mesh file.
 
 A self-adjoint operator (conduction, elasticity) gives a symmetric matrix with FEM, whose test
 functions are its trial functions, and with it reciprocity: the response at B to a unit source at
@@ -30,6 +31,35 @@ def mesh(x, y, n, element_type="Quad4"):
     return dualmesh.generate_rectangle_mesh(
         x[0], x[1], y[0], y[1], n[0], n[1], element_type=element_type, diagonal=diagonal
     )
+
+
+def tree(x, y, n, element_type="Quad4", folder=None, coordinate_system="cartesian", **sections):
+    """A problem of the input tree on the rectangle x by y of n cells: the generated mesh of
+    quadrilaterals, or the mesh of mesh() written to a file in folder for the other cells."""
+    if element_type == "Quad4":
+        rectangle = {
+            "origin": [f"{x[0]} m", f"{y[0]} m"],
+            "size": [f"{x[1] - x[0]} m", f"{y[1] - y[0]} m"],
+            "cells": list(n),
+        }
+        entry = {"rectangle": rectangle}
+    else:
+        pytest.importorskip("meshio")
+        path = str(folder / f"{element_type}.msh")
+        dualmesh.write_mesh(mesh(x, y, n, element_type), path)
+        entry = {"file": path, "length_unit": "m"}
+    return dualmesh.Problem({"mesh": {**entry, "coordinate_system": coordinate_system}, **sections})
+
+
+def odd(solution, field, image, parity=1.0, column=0):
+    """The largest difference between a component of a field of the results and its image,
+    over its largest value; parity -1 for an odd field."""
+    values = solution.field(field)[:, column]
+    return numpy.abs(values - parity * values[image]).max() / numpy.abs(values).max()
+
+
+def image_of(solution, field, centre, axis=None):
+    return partner(solution.coordinates(field), centre, axis)
 
 
 def partner(points, centre, axis=None):
@@ -60,76 +90,76 @@ def points_of(problem):
 
 @pytest.mark.parametrize("method", methods)
 @pytest.mark.parametrize("element_type", elements)
-def test_conduction(method, element_type):
+def test_conduction(method, element_type, tmp_path):
     """A conductivity, a source and walls symmetric about x = 1."""
-    problem = dualmesh.Problem(mesh((0, 2), (0, 1), (8, 4), element_type), method=method)
-    heat = problem.add_physics(
-        "heat_conduction",
-        thermal_conductivity="1 + (x - 1)^2",
-        heat_source="2 + cos(3*(x - 1)) + y",
+    body = tree((0, 2), (0, 1), (8, 4), element_type, tmp_path, method=method)
+    body.physics("heat_conduction")
+    body.properties(
+        thermal_conductivity="1 + [1 W/(m^3*K)]*(x - 1)^2",
+        volumetric_heat_source="2 + [1 W/m^3]*cos(3*(x - 1)) + [1 W/m^4]*y",
     )
-    heat.add_boundary_condition("temperature = 0", boundary=["left", "right"])
-    heat.add_boundary_condition("heat_flux = 2*(temperature - 1)", boundary="top")
-    problem.solve(report="none")
-    image = partner(points_of(problem), (1.0, 0.0), axis=0)
-    assert asymmetry(problem, "temperature", image) < exact
+    body.boundary_conditions("left", temperature="0 K")
+    body.boundary_conditions("right", temperature="0 K")
+    body.boundary_conditions("top", heat_flux="2*(temperature - 1)")
+    solution = body.solve(report="none")
+    image = image_of(solution, "temperature", (1.0, 0.0), axis=0)
+    assert odd(solution, "temperature", image) < exact
 
 
 @pytest.mark.parametrize("method", methods)
 def test_transient_conduction(method):
     """Crank-Nicolson from a symmetric start."""
-    problem = dualmesh.Problem(mesh((0, 2), (0, 1), (8, 4)), method=method)
-    heat = problem.add_physics(
-        "heat_conduction",
-        thermal_conductivity=1.0,
-        density=1.0,
-        specific_heat=1.0,
-        heat_source="1 + (x - 1)^2",
-        initial_condition="cos(x - 1)*y",
+    body = tree((0, 2), (0, 1), (8, 4), method=method)
+    body.physics("heat_conduction")
+    body.properties(
+        thermal_conductivity="1 W/(m*K)",
+        density="1 kg/m^3",
+        specific_heat_capacity="1 J/(kg*K)",
+        volumetric_heat_source="1 + [1 W/m^5]*(x - 1)^2",
     )
-    heat.add_boundary_condition("temperature = 0", boundary=["left", "right"])
-    problem.solve_transient(
-        end_time=0.1, time_step=0.02, time_scheme="Crank-Nicolson", report="none"
-    )
-    image = partner(points_of(problem), (1.0, 0.0), axis=0)
-    assert asymmetry(problem, "temperature", image) < exact
+    body.initial_conditions(temperature="[1 K/m]*cos((x - [1 m])/[1 m])*y")
+    body.boundary_conditions("left", temperature="0 K")
+    body.boundary_conditions("right", temperature="0 K")
+    body.time(end_time="0.1 s", time_step="0.02 s", time_scheme="Crank-Nicolson")
+    solution = body.solve(report="none")
+    image = image_of(solution, "temperature", (1.0, 0.0), axis=0)
+    assert odd(solution, "temperature", image) < exact
 
 
 @pytest.mark.parametrize("method", methods)
 @pytest.mark.parametrize("element_type", elements)
-def test_plane_elasticity(method, element_type):
+def test_plane_elasticity(method, element_type, tmp_path):
     """A block on a fixed base, loaded on its top: u_x is odd about x = 1, u_y even."""
-    problem = dualmesh.Problem(mesh((0, 2), (0, 1), (8, 4), element_type), method=method)
-    solid = problem.add_physics(
-        "solid_mechanics",
-        formulation="plane_strain",
-        youngs_modulus="100*(1 + (x - 1)^2)",
-        poissons_ratio=0.3,
-        body_force=[0.0, -1.0],
+    block = tree((0, 2), (0, 1), (8, 4), element_type, tmp_path, method=method)
+    block.physics("solid_mechanics", formulation="plane_strain")
+    block.properties(
+        Young_modulus="100*(1 + (x - 1)^2)",
+        Poisson_ratio=0.3,
+        body_force_density=["0 N/m^3", "-1 N/m^3"],
     )
-    solid.add_boundary_condition("fixed", boundary="bottom")
-    solid.add_boundary_condition("traction = [0, -1]", boundary="top")
-    problem.solve(report="none")
-    image = partner(points_of(problem), (1.0, 0.0), axis=0)
-    assert asymmetry(problem, "disp_x", image, -1.0) < exact
-    assert asymmetry(problem, "disp_y", image) < exact
+    block.boundary_conditions("bottom", fixed=True)
+    block.boundary_conditions("top", traction=["0 Pa", "-1 Pa"])
+    solution = block.solve(report="none")
+    image = image_of(solution, "displacement", (1.0, 0.0), axis=0)
+    assert odd(solution, "displacement", image, -1.0) < exact
+    assert odd(solution, "displacement", image, column=1) < exact
 
 
 @pytest.mark.parametrize("method", methods)
 def test_axisymmetric_elasticity(method):
     """A thick cylinder under an inner pressure, held at both ends: u_r is even about the middle
     plane z = 1, and u_z odd (measured against u_r, as it vanishes up to round-off)."""
-    problem = dualmesh.Problem(
-        mesh((1, 2), (0, 2), (4, 8)), method=method, coordinates="axisymmetric"
-    )
-    solid = problem.add_physics("solid_mechanics", youngs_modulus=100.0, poissons_ratio=0.3)
-    solid.add_boundary_condition("disp_z = 0", boundary=["bottom", "top"])
-    solid.add_boundary_condition("pressure = 2", boundary="left")
-    problem.solve(report="none")
-    image = partner(points_of(problem), (0.0, 1.0), axis=1)
-    assert asymmetry(problem, "disp_r", image) < exact
-    u_z = problem.values("disp_z")
-    assert numpy.abs(u_z + u_z[image]).max() < exact * numpy.abs(problem.values("disp_r")).max()
+    cylinder = tree((1, 2), (0, 2), (4, 8), coordinate_system="axisymmetric", method=method)
+    cylinder.physics("solid_mechanics")
+    cylinder.properties(Young_modulus="100 Pa", Poisson_ratio=0.3)
+    cylinder.boundary_conditions("bottom", displacement_z="0 m")
+    cylinder.boundary_conditions("top", displacement_z="0 m")
+    cylinder.boundary_conditions("left", surface_pressure="2 Pa")
+    solution = cylinder.solve(report="none")
+    image = image_of(solution, "displacement", (0.0, 1.0), axis=1)
+    assert odd(solution, "displacement", image) < exact
+    u_r, u_z = solution.field("displacement").T
+    assert numpy.abs(u_z + u_z[image]).max() < exact * numpy.abs(u_r).max()
 
 
 @pytest.mark.parametrize("method", methods)
@@ -137,44 +167,40 @@ def test_axisymmetric_elasticity(method):
 def test_beam(method, theory):
     """A beam pinned at both ends under a load symmetric about its middle: the deflection is
     even."""
-    problem = dualmesh.Problem(
-        dualmesh.generate_line_mesh(start=0.0, end=2.0, num_elements=8), method=method
-    )
-    beam = problem.add_physics(
+    beam = dualmesh.Problem({"mesh": {"segment": {"length": "2 m", "cells": 8}}, "method": method})
+    beam.physics(
         "solid_mechanics",
         formulation="beam",
         theory=theory,
-        youngs_modulus=100.0,
-        poissons_ratio=0.3,
-        cross_section={"width": 0.2, "height": 0.1},
-        transverse_load="1 + (x - 1)^2",
+        cross_section={"width": "0.2 m", "height": "0.1 m"},
     )
-    beam.add_boundary_condition("disp_z = 0", boundary=["left", "right"])
-    beam.add_boundary_condition("disp_x = 0", boundary="left")
-    problem.solve(report="none")
-    image = partner(points_of(problem), (1.0,), axis=0)
-    assert asymmetry(problem, "disp_z", image) < exact
+    beam.properties(Young_modulus="100 Pa", Poisson_ratio=0.3)
+    beam.loads(line_load="1 + [1 N/m^3]*(x - 1)^2")
+    beam.boundary_conditions("left", displacement_x="0 m", displacement_z="0 m")
+    beam.boundary_conditions("right", displacement_z="0 m")
+    solution = beam.solve(report="none")
+    image = image_of(solution, "displacement", (1.0,), axis=0)
+    assert odd(solution, "displacement", image, column=1) < exact
 
 
 @pytest.mark.parametrize("method", methods)
 @pytest.mark.parametrize("element_type", elements)
 @pytest.mark.parametrize("density", [0.0, 50.0])
-def test_channel_flow(method, element_type, density):
+def test_channel_flow(method, element_type, density, tmp_path):
     """A channel with an inflow symmetric about y = 1/2: u and p even, v odd, Stokes and
     Navier-Stokes."""
-    problem = dualmesh.Problem(mesh((0, 3), (0, 1), (12, 4), element_type), method=method)
-    flow = problem.add_physics(
-        "fluid_dynamics", density=density, dynamic_viscosity=1.0, formulation="equal_order"
-    )
-    flow.add_boundary_condition(["velocity_x = 6*y*(1 - y)", "velocity_y = 0"], boundary="left")
-    flow.add_boundary_condition(["velocity_x = 0", "velocity_y = 0"], boundary=["top", "bottom"])
-    problem.solve(report="none")
-    image = partner(points_of(problem), (0.0, 0.5), axis=1)
-    speed = numpy.abs(problem.values("velocity_x")).max()
-    assert asymmetry(problem, "velocity_x", image) < exact
-    v = problem.values("velocity_y")
-    assert numpy.abs(v + v[image]).max() < exact * speed
-    assert asymmetry(problem, "pressure", image) < exact
+    channel = tree((0, 3), (0, 1), (12, 4), element_type, tmp_path, method=method)
+    channel.physics("fluid_dynamics", formulation="equal_order")
+    channel.properties(density=f"{density} kg/m^3", dynamic_viscosity="1 Pa*s")
+    channel.boundary_conditions("left", velocity=["6*y*(1 - y)", "0 m/s"])
+    channel.boundary_conditions("top", velocity=["0 m/s", "0 m/s"])
+    channel.boundary_conditions("bottom", velocity=["0 m/s", "0 m/s"])
+    solution = channel.solve(report="none")
+    image = image_of(solution, "velocity", (0.0, 0.5), axis=1)
+    u, v = solution.field("velocity").T
+    assert odd(solution, "velocity", image) < exact
+    assert numpy.abs(v + v[image]).max() < exact * numpy.abs(u).max()
+    assert odd(solution, "pressure", image) < exact
 
 
 schemes = [("FEM", None), ("FEM", "central"), ("DMCDM", None), ("DMCDM", "central")]
@@ -185,7 +211,7 @@ schemes += [("DMCDM", "upwind"), ("DMCDM", "limited")]
 def test_natural_convection(method, scheme):
     """A cavity heated on the left and cooled on the right is symmetric under the point
     reflection through its centre: T and the velocity are odd, the pressure even."""
-    problem = dualmesh.Problem(mesh((0, 1), (0, 1), (10, 10)), method=method)
+    problem = dualmesh.engine.Problem(mesh((0, 1), (0, 1), (10, 10)), method=method)
     flow = problem.add_physics(
         "fluid_dynamics", dynamic_viscosity=0.71, density=1.0, formulation="equal_order"
     )
@@ -193,7 +219,7 @@ def test_natural_convection(method, scheme):
         "heat_conduction",
         thermal_conductivity=1.0,
         density=1.0,
-        specific_heat=1.0,
+        specific_heat_capacity=1.0,
         advection_scheme=scheme,
     )
     problem.add_coupling(
@@ -218,79 +244,76 @@ def test_natural_convection(method, scheme):
 @pytest.mark.parametrize("method", methods)
 def test_thermal_expansion(method):
     """A plate heated by a source symmetric about x = 1 and held on its base."""
-    problem = dualmesh.Problem(mesh((0, 2), (0, 1), (8, 4)), method=method)
-    solid = problem.add_physics(
-        "solid_mechanics", formulation="plane_stress", youngs_modulus=100.0, poissons_ratio=0.3
+    plate = tree((0, 2), (0, 1), (8, 4), method=method)
+    plate.physics("solid_mechanics", formulation="plane_stress")
+    plate.physics("heat_conduction")
+    plate.properties(
+        Young_modulus="100 Pa",
+        Poisson_ratio=0.3,
+        thermal_conductivity="1 W/(m*K)",
+        volumetric_heat_source="5*(1 + (x - 1)^2)",
+        linear_expansion_coefficient="1e-3 1/K",
+        stress_free_temperature="0 K",
     )
-    heat = problem.add_physics(
-        "heat_conduction", thermal_conductivity=1.0, heat_source="5*(1 + (x - 1)^2)"
-    )
-    problem.add_coupling(
-        "thermal_expansion",
-        solid_mechanics=solid,
-        heat_conduction=heat,
-        linear_expansion_coefficient=1e-3,
-        stress_free_temperature=0.0,
-    )
-    solid.add_boundary_condition("fixed", boundary="bottom")
-    heat.add_boundary_condition("temperature = 0", boundary=["left", "right", "bottom"])
-    problem.solve(report="none")
-    image = partner(points_of(problem), (1.0, 0.0), axis=0)
-    assert asymmetry(problem, "temperature", image) < exact
-    assert asymmetry(problem, "disp_x", image, -1.0) < exact
-    assert asymmetry(problem, "disp_y", image) < exact
+    plate.boundary_conditions("bottom", fixed=True, temperature="0 K")
+    plate.boundary_conditions("left", temperature="0 K")
+    plate.boundary_conditions("right", temperature="0 K")
+    solution = plate.solve(report="none")
+    image = image_of(solution, "temperature", (1.0, 0.0), axis=0)
+    assert odd(solution, "temperature", image) < exact
+    assert odd(solution, "displacement", image, -1.0) < exact
+    assert odd(solution, "displacement", image, column=1) < exact
 
 
 @pytest.mark.parametrize("method", methods)
-def test_general_form(method):
-    """div(-c grad u - alpha u) + a u = f with c, f even about x = 1 and alpha along the
-    mirror."""
-    problem = dualmesh.Problem(mesh((0, 2), (0, 1), (8, 4)), method=method)
-    PDE = problem.add_physics(
-        "general_form_PDE",
-        variables="u",
-        c="1 + (x - 1)^2",
-        alpha=[0.0, 0.5],
-        a=2.0,
-        f="3 + cos(x - 1)",
+def test_a_model_of_your_own(method):
+    """div(-D grad c - w c) + a c = f of a model, with D, f even about x = 1 and the velocity w
+    along the mirror."""
+    body = tree((0, 2), (0, 1), (8, 4), method=method)
+    body.models(
+        "transport",
+        unknown={"solute": {"unit": "mol/m^3"}},
+        flux="-[1 m^2/s]*(1 + (x - [1 m])^2/[1 m^2])*grad(solute) - [0, 0.5]*[1 m/s]*solute",
+        source="[1 mol/(m^3*s)]*(3 + cos((x - [1 m])/[1 m])) - [2 1/s]*solute",
     )
-    PDE.add_boundary_condition("u = 0", boundary=["left", "right"])
-    problem.solve(report="none")
-    image = partner(points_of(problem), (1.0, 0.0), axis=0)
-    assert asymmetry(problem, "u", image) < exact
+    body.boundary_conditions("left", solute="0 mol/m^3")
+    body.boundary_conditions("right", solute="0 mol/m^3")
+    solution = body.solve(report="none")
+    image = image_of(solution, "solute", (1.0, 0.0), axis=0)
+    assert odd(solution, "solute", image) < exact
 
 
 # ---- symmetric matrices and reciprocity -----------------------------------------------------
 
 
 def conduction(method, element_type, coordinates, source=None):
-    problem = dualmesh.Problem(
-        mesh((0.5, 1.5), (0, 1), (8, 8), element_type), method=method, coordinates=coordinates
+    problem = dualmesh.engine.Problem(
+        mesh((0.5, 1.5), (0, 1), (8, 8), element_type), method=method, coordinate_system=coordinates
     )
     heat = problem.add_physics(
-        "heat_conduction", thermal_conductivity="1 + x*y", initial_condition=0.0
+        "heat_conduction", thermal_conductivity="1 + [1 W/(m^3*K)]*x*y", initial_condition=0.0
     )
     heat.add_boundary_condition("temperature = 0", boundary="left")
     heat.add_boundary_condition("heat_flux = 2*temperature", boundary="top")
     if source is not None:
-        problem.add_point_source(variable="temperature", value=1.0, points=source)
+        problem.add_point_source(variable="temperature", source=1.0, points=source)
     return problem
 
 
 def elasticity(method, element_type, coordinates, load=None):
-    problem = dualmesh.Problem(
-        mesh((0.5, 1.5), (0, 1), (8, 8), element_type), method=method, coordinates=coordinates
+    problem = dualmesh.engine.Problem(
+        mesh((0.5, 1.5), (0, 1), (8, 8), element_type), method=method, coordinate_system=coordinates
     )
     plane = {} if coordinates == "axisymmetric" else {"formulation": "plane_strain"}
     solid = problem.add_physics(
-        "solid_mechanics", youngs_modulus="100*(1 + x)", poissons_ratio=0.3, **plane
+        "solid_mechanics", Young_modulus="100*(1 + x)", Poisson_ratio=0.3, **plane
     )
     solid.add_boundary_condition("fixed", boundary="bottom")
     if load is not None:
         point, component = load
         problem.add_point_source(
             variable=solid.variable_names()[component],
-            value=1.0,
+            source=1.0,
             points=point,
         )
     return problem, solid.variable_names()
@@ -325,7 +348,7 @@ def test_finite_element_matrices_are_symmetric(element_type, coordinates):
 def test_the_Stokes_blocks_are_symmetric(method, formulation, element_type):
     """The viscous block is symmetric, and the gradient block is minus the transpose of the
     divergence block, on both methods."""
-    problem = dualmesh.Problem(mesh((0, 1), (0, 1), (4, 4), element_type), method=method)
+    problem = dualmesh.engine.Problem(mesh((0, 1), (0, 1), (4, 4), element_type), method=method)
     flow = problem.add_physics(
         "fluid_dynamics", density=0.0, dynamic_viscosity=1.0, formulation=formulation
     )

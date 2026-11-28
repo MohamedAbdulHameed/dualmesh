@@ -37,24 +37,24 @@ def test_PETSc_reproduces_the_direct_solver_on_a_flow(method, options):
     """The cavity in the pressure-velocity formulation is a non-symmetric
     saddle-point problem, the hardest matrix the library produces."""
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 12, 12)
-    reference = dualmesh.Problem(mesh, method=method)
+    reference = dualmesh.engine.Problem(mesh, method=method)
     _cavity(reference)
-    reference.solve(petsc_options="-ksp_type preonly -pc_type lu")
-    problem = dualmesh.Problem(mesh, method=method)
+    reference.solve(PETSc_options="-ksp_type preonly -pc_type lu")
+    problem = dualmesh.engine.Problem(mesh, method=method)
     _cavity(problem)
-    result = problem.solve(petsc_options=options)
+    result = problem.solve(PETSc_options=options)
     for variable in ("velocity_x", "velocity_y", "pressure"):
         assert problem.values(variable) == pytest.approx(reference.values(variable), abs=1e-9)
     assert result.linear_iterations >= result.total_iterations
 
 
 def _cantilever_3D(mesh):
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="three_dimensional",
-        youngs_modulus=2.0e11,
-        poissons_ratio=0.3,
+        Young_modulus=2.0e11,
+        Poisson_ratio=0.3,
     )
     solid.add_boundary_condition("fixed", boundary="left")
     solid.add_boundary_condition("traction = [0, -1e6, 0]", boundary="right")
@@ -68,12 +68,12 @@ def test_a_large_steel_solid_takes_multigrid_and_reaches_the_direct_answer():
     it and give the answer of the direct solver."""
     mesh = dualmesh.generate_box_mesh(0, 1, 0, 0.2, 0, 0.2, 30, 6, 6)
     direct = _cantilever_3D(mesh)
-    direct.solve(petsc_options="-ksp_type preonly -pc_type lu", report="none")
+    direct.solve(PETSc_options="-ksp_type preonly -pc_type lu", report="none")
     iterative = _cantilever_3D(mesh)
     result = iterative.solve(report="none")
     assert iterative.num_active_dofs() > 4000
     assert result.linear_iterations > 2 * result.total_iterations
-    for variable in ("disp_x", "disp_y", "disp_z"):
+    for variable in ("displacement_x", "displacement_y", "displacement_z"):
         expected = direct.values(variable)
         got = iterative.values(variable)
-        assert abs(got - expected).max() <= 1e-6 * abs(direct.values("disp_y")).max()
+        assert abs(got - expected).max() <= 1e-6 * abs(direct.values("displacement_y")).max()

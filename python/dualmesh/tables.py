@@ -28,6 +28,20 @@ from .parameters import suggestion, write_json_numbers
 __all__ = ["Table", "column_header"]
 
 
+def printed_number(value: float, digits: int) -> str:
+    """A finite float with ``digits`` significant digits, as a table prints it: 6 for a physical
+    value such as 1654.22, and 2 for a reduction or a step change such as 1.1e-15.
+
+    A value of few digits is an order of magnitude, so it is always written with its exponent,
+    whose two digits line the column up (3.1e-03 above 1.1e-15). A value of more digits takes the
+    shortest form. An exact zero is 0 in both."""
+    if value == 0.0:
+        return "0"
+    if digits <= 3:
+        return f"{value:.{digits - 1}e}"
+    return f"{value:.{digits}g}"
+
+
 def column_header(name: str, unit: str) -> str:
     """The header of a column: the name and, when there is one, the unit in
     square brackets, for example ``temperature [K]``."""
@@ -46,7 +60,10 @@ class Table:
 
     ``columns`` are the column names, ``units`` their units (an empty text
     for a quantity without a unit, e.g., a count, a name or a ratio), and
-    ``rows`` the rows.  ``title`` heads the printed table."""
+    ``rows`` the rows.  ``title`` heads the printed table.  ``digits`` is the
+    number of significant digits of the printed numbers: one for every column,
+    or one per column, such as 6 for a physical value and 2 for a residual
+    reduction.  The CSV file keeps every digit."""
 
     def __init__(
         self,
@@ -54,7 +71,7 @@ class Table:
         units: Sequence[str] | None = None,
         rows: Sequence[Sequence] = (),
         title: str = "",
-        digits: int = 6,
+        digits: int | Sequence[int] = 6,
     ):
         self.names = [str(c) for c in columns]
         # A dimensionless quantity has no unit in the header ("-" is dropped).
@@ -74,7 +91,12 @@ class Table:
                     f"Table '{title}': a row has {len(row)} values for {len(self.names)} columns."
                 )
         self.title = title
-        self.digits = int(digits)
+        given = [digits] * len(self.names) if isinstance(digits, int) else list(digits)
+        if len(given) != len(self.names):
+            raise ValueError(
+                f"Table '{title}': {len(self.names)} columns and {len(given)} numbers of digits."
+            )
+        self.digits = [int(d) for d in given]
 
     # ---- access -------------------------------------------------------------
     def __len__(self) -> int:
@@ -105,7 +127,7 @@ class Table:
         return {"title": self.title, "columns": self.names, "units": self.units, "rows": self.rows}
 
     # ---- output -------------------------------------------------------------
-    def _cell(self, value) -> str:
+    def _cell(self, value, column: int) -> str:
         if isinstance(value, (bool, numpy.bool_)):
             return "yes" if value else "no"
         if is_number(value):
@@ -114,14 +136,14 @@ class Table:
                 return str(value)
             if not math.isfinite(value):
                 return "-"
-            return f"{value:.{self.digits}g}"
+            return printed_number(value, self.digits[column])
         return str(value)
 
     def format(self, indent: int = 2) -> str:
         """The table in aligned columns: numbers right aligned, texts left
         aligned, a rule under the header."""
         headers = self.headers()
-        text = [[self._cell(v) for v in row] for row in self.rows]
+        text = [[self._cell(v, j) for j, v in enumerate(row)] for row in self.rows]
         widths = [max([len(h)] + [len(r[j]) for r in text]) for j, h in enumerate(headers)]
         numeric = [
             bool(self.rows) and all(is_number(row[j]) or row[j] is None for row in self.rows)

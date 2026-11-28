@@ -20,7 +20,8 @@ derivative  := "d" field "/d" coordinate | "d2" field "/dt2"
 A unary minus binds less tightly than `^`, so `-a^2` is $-(a^2)$. Square brackets around a
 number and its unit, such as `[2.77 eV]`, hold a quantity, which becomes a `number` in SI with
 its dimension. Square brackets around anything else, such as `[0, -g]`, hold the items of a
-vector, or the rows of a tensor. A bare number is dimensionless. A comparison is 1 where it
+vector, or the rows of a tensor. A bare number is a value in SI units of the free dimension
+`units.free`: it takes the dimension that its term needs (`dualmesh.model.dimensions`). A comparison is 1 where it
 holds and 0 elsewhere. `and` and `or` join conditions, each of which holds where it is not 0.
 
 A name resolves, in this order, to:
@@ -50,6 +51,15 @@ name. A call of a spelling that other languages use, such as `sym` for `symmetri
 with the name of the function. `time`, `time_step` and `cell_size` are also calls without
 arguments, so `time()` equals `time`.
 
+A formula of the input tree also calls the functions of your own of `functions`, each a
+`user_function`, such as `k(T)` of the formula `15 + 0.01*T` in W/(m*K). The parser reads a call
+`k(temperature)` as the graph of the formula of the function, with the graph of each argument of
+the call in the place of its name. The formula reads its arguments, the position, the time and
+the physical constants, and calls the other functions of `functions`. Its bare numbers take the
+unit that their term needs, so the parser adds the zero of the unit of the function, which gives
+the call that unit, and refuses a call whose formula gives another unit with its arguments. A
+function that calls itself, directly or through others, is refused.
+
 The equations of general_form_PDE parse in an `equation_scope`, which knows the dimension of
 space and the fields. It adds the calls of `space_calls`, which differentiate along the
 coordinates (`div`, `laplacian`, `curl`, `grad_x`, and `grad` of any expression), `cross`, and
@@ -59,6 +69,7 @@ condition.
 """
 
 import collections
+import dataclasses
 import difflib
 import math
 import re
@@ -146,12 +157,13 @@ number_pattern = r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
 # A quantity is a number and a unit in square brackets. The unit starts with a letter, '%' or
 # '(', or, after a space, with the digit 1 of a unit such as 1/K. So [1 - x], [2*x, 0] and [11]
 # are lists.
+quantity_pattern = rf"\[\s*[-+]?{number_pattern}(?:\s*[A-Za-z%(]|\s+1(?=[\s/*^)\]]))[^\[\],]*\]"
 token_pattern = re.compile(
     rf"""
     (?P<space>\s+)
   | (?P<number>{number_pattern})
   | (?P<name>[A-Za-z_][A-Za-z0-9_]*)
-  | (?P<quantity>\[\s*[-+]?{number_pattern}(?:\s*[A-Za-z%(]|\s+1(?=[\s/*^)\]]))[^\[\],]*\])
+  | (?P<quantity>{quantity_pattern})
   | (?P<operator>\*\*|<=|>=|==|!=|[-+*/^(),<>=\[\]])
 """,
     re.VERBOSE,
@@ -175,17 +187,42 @@ def tokenize(text: str) -> list:
     return tokens
 
 
+@dataclasses.dataclass(frozen=True)
+class user_function:
+    """A function of your own: its name, its head, such as k(T), the names of its arguments, the
+    text of its formula, its unit, an SI unit with the factor 1, and the dimension of the unit."""
+
+    name: str
+    head: str
+    arguments: tuple
+    formula: str
+    unit: str
+    dimension: units.dimension
+
+
 class parser:
     """Recursive-descent parser of one formula or one equation.
 
     scope is the equation_scope of an equation of general_form_PDE, which is then also the
-    symbols, or None for a formula.
+    symbols, or None for a formula. functions maps the name of each function of your own to its
+    `user_function`, and expanding names the functions whose formulas hold the text, which the
+    text may not call again.
     """
 
-    def __init__(self, text: str, symbols: Mapping, coordinate_system: str, scope=None):
+    def __init__(
+        self,
+        text: str,
+        symbols: Mapping,
+        coordinate_system: str,
+        scope=None,
+        functions: Mapping | None = None,
+        expanding: tuple = (),
+    ):
         self.text = text
         self.symbols = symbols
         self.scope = scope
+        self.functions = {} if functions is None else functions
+        self.expanding = expanding
         self.what = "formula" if scope is None else "equation"
         self.coordinate_system = coordinate_system
         self.position_names = units.position_names[coordinate_system]
@@ -300,7 +337,7 @@ class parser:
     def parse_primary(self):
         kind, token_text, column = self.take()
         if kind == "number":
-            return graph.number(float(token_text))
+            return graph.number(float(token_text), units.free)
         if kind == "quantity":
             value, quantity_dimension = units.parse_quantity(token_text[1:-1])
             return graph.number(value, quantity_dimension)
@@ -359,17 +396,37 @@ class parser:
         self.index += 2
         return self.scope.derivative_of(field_name, coordinate, 2 if second else 1)
 
-    def parse_call(self, name: str, column: int):
-        if name not in calls and name not in space_calls:
-            nearest = difflib.get_close_matches(name, [*calls, *space_calls])
-            hint = f". Did you mean {', '.join(nearest)}?" if nearest else ""
-            self.fail(f"unknown function '{name}'{hint}", column)
+    def end_of_last_token(self) -> int:
+        """The offset in the text just after the last token taken."""
+        _, token_text, column = self.tokens[self.index - 1]
+        return column - 1 + len(token_text)
+
+    def parse_arguments(self) -> list:
+        """The arguments of a call after its opening parenthesis, each as its graph and its text."""
         arguments = []
-        if not self.accept(")"):
-            arguments.append(self.parse_expression())
-            while self.accept(","):
-                arguments.append(self.parse_expression())
-            self.expect(")")
+        if self.accept(")"):
+            return arguments
+        while True:
+            start = self.peek()[2] - 1
+            node = self.parse_expression()
+            arguments.append((node, self.text[start : self.end_of_last_token()]))
+            if not self.accept(","):
+                break
+        self.expect(")")
+        return arguments
+
+    def parse_call(self, name: str, column: int):
+        if name in self.functions:
+            return self.parse_user_call(self.functions[name], column)
+        if name not in calls and name not in space_calls:
+            nearest = difflib.get_close_matches(name, [*self.functions, *calls, *space_calls])
+            hint = f". Did you mean {', '.join(nearest)}?" if nearest else ""
+            self.fail(
+                f"unknown function '{name}'{hint} A function of your own is defined in the "
+                "functions section, as in k(T): {formula: 15 + 0.01*T, unit: W/(m*K)}.",
+                column,
+            )
+        arguments = [node for node, _ in self.parse_arguments()]
         if self.scope is not None and name in space_calls:
             argument_count = space_calls[name]
         elif name in calls:
@@ -385,6 +442,53 @@ class parser:
         if self.scope is not None and name in space_calls:
             return self.scope.call(name, arguments)
         return function(*arguments)
+
+    def parse_user_call(self, function: user_function, column: int):
+        """The graph of a call of a function of your own: its formula, with each argument of the
+        call in the place of its name, plus the zero of its unit, which fixes the dimension of a
+        formula whose bare numbers leave it free."""
+        arguments = self.parse_arguments()
+        call = self.text[column - 1 : self.end_of_last_token()]
+        if function.name in self.expanding:
+            loop = self.expanding[self.expanding.index(function.name) :]
+            cycle = " -> ".join([*loop, function.name])
+            self.fail(
+                f"the function {function.head} calls itself, through {cycle}, and a function "
+                "is not recursive",
+                column,
+            )
+        if len(arguments) != len(function.arguments):
+            count = len(arguments)
+            self.fail(
+                f"the call {call} gives {count} argument{'' if count == 1 else 's'}, and the "
+                f"function {function.head} takes {len(function.arguments)}",
+                column,
+            )
+        for name, (node, argument) in zip(function.arguments, arguments, strict=True):
+            if node.rank != 0:
+                self.fail(
+                    f"the argument {name} of the call {call} is a scalar, and '{argument}' has "
+                    f"rank {node.rank}",
+                    column,
+                )
+        symbols = {name: node for name, (node, _) in zip(function.arguments, arguments)}
+        expanding = (*self.expanding, function.name)
+        reader = parser(
+            function.formula, symbols, self.coordinate_system, None, self.functions, expanding
+        )
+        try:
+            body = reader.parse_all()
+        except syntax_error as error:
+            self.fail(f"the call {call}: {error}", column)
+        except InputError as error:
+            self.fail(f"the call {call}: formula '{function.formula}': {error}", column)
+        if not units.agrees(body.dimension, function.dimension):
+            self.fail(
+                f"the call {call} gives the unit {units.SI_unit_text(body.dimension)} with its "
+                f"arguments, and the function {function.head} has the unit {function.unit}",
+                column,
+            )
+        return body + graph.number(0.0, function.dimension)
 
     def resolve(self, name: str, column: int):
         if name in self.symbols:
@@ -402,6 +506,8 @@ class parser:
             return node[component]
         if name in self.position_names:
             return graph.position()[self.position_names.index(name)]
+        if name == "pi":
+            return graph.number(math.pi)
         if name in point_names:
             return point_names[name]()
         registry = units.standard_names()
@@ -421,14 +527,21 @@ class parser:
 
 
 def parse(
-    text: str, symbols: Mapping | None = None, coordinate_system: str = "cartesian"
+    text: str,
+    symbols: Mapping | None = None,
+    coordinate_system: str = "cartesian",
+    functions: Mapping | None = None,
+    expanding: tuple = (),
 ) -> graph.expression:
-    """Return the expression graph of a formula. Names resolve first through symbols."""
+    """Return the expression graph of a formula. Names resolve first through symbols, and a call
+    of a name of `functions`, by name to its `user_function`, is a call of a function of your
+    own. `expanding` names the functions whose formula the text is, which it may not call."""
     if not isinstance(text, str):
         raise InputError(f"a formula must be a string, got {text!r}")
     check_coordinate_system(coordinate_system)
+    symbols = {} if symbols is None else symbols
     try:
-        return parser(text, {} if symbols is None else symbols, coordinate_system).parse_all()
+        return parser(text, symbols, coordinate_system, None, functions, expanding).parse_all()
     except syntax_error:
         raise
     except InputError as error:
@@ -1233,7 +1346,6 @@ model_keys = (
     "source",
     "boundary_fluxes",
     "flux_name",
-    "method",
 )
 term_keys = ("storage", "inertia", "flux", "source")
 
@@ -1264,13 +1376,17 @@ def at(path: str, function, *arguments, **keywords):
         raise type(error)(f"{path}: {error}") from None
 
 
-def parse_value(value, symbols: Mapping, coordinate_system: str, path: str):
-    """Return the expression of an input value: a formula, a number or None."""
+def parse_value(
+    value, symbols: Mapping, coordinate_system: str, path: str, functions: Mapping | None = None
+):
+    """Return the expression of an input value: a formula, a number or None. A formula calls the
+    functions of your own of `functions`."""
     if value is None or isinstance(value, graph.expression):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return at(path, graph.number, value)
-    return at(path, parse, value, symbols, coordinate_system)
+        # A number of YAML or Python is the bare number of a formula: an SI value of its term's unit.
+        return at(path, graph.number, value, units.free)
+    return at(path, parse, value, symbols, coordinate_system, functions)
 
 
 def check_expression_dimension(node, expression_name: str, unit, path: str):
@@ -1303,7 +1419,7 @@ def check_expression_dimension(node, expression_name: str, unit, path: str):
                 f"for example {{unit: 1/s, value: ...}}"
             )
         expected, shown_unit = graph.SI_dimension(unit, path), unit
-    if node.dimension != expected:
+    if not units.agrees(node.dimension, expected):
         raise dimension_error(
             f"{path}: the expression has the dimension {node.dimension}, "
             f"which differs from the unit '{shown_unit}'"
@@ -1311,18 +1427,35 @@ def check_expression_dimension(node, expression_name: str, unit, path: str):
 
 
 def conservation_law_from_input(
-    name: str, entry: dict, symbols: Mapping, coordinate_system: str
+    name: str,
+    entry: dict,
+    symbols: Mapping,
+    coordinate_system: str,
+    functions: Mapping | None = None,
 ) -> conservation_law:
-    """Return the conservation law of one entry of the models section.
+    """The conservation law of a model entry (see `model_law_and_expressions`)."""
+    return model_law_and_expressions(name, entry, symbols, coordinate_system, functions)[0]
+
+
+def model_law_and_expressions(
+    name: str,
+    entry: dict,
+    symbols: Mapping,
+    coordinate_system: str,
+    functions: Mapping | None = None,
+) -> tuple[conservation_law, dict]:
+    """Return the conservation law of one entry of the models section, and its expressions by
+    name, in the order given.
 
     The entry holds the keys of `model_keys`, with its strings not yet
-    converted. The key `method` belongs to the problem and is not read here.
+    converted.
     Every term, state rate and boundary flux resolves a name first through the
     unknown, the states and the expressions of the entry, then through
-    symbols, which hold the properties of one region. Any term or boundary
+    symbols, which hold the properties of one block. Any term or boundary
     flux may read the field of another physics by its standard name, such as
     `temperature`. A constant that a boundary flux reads takes its value from
-    the boundary condition entry of that flux.
+    the boundary condition entry of that flux. A formula calls the functions of your own of
+    `functions`, by name.
     """
     path = f"models.{name}"
     check_keys(entry, model_keys, path)
@@ -1347,7 +1480,7 @@ def conservation_law_from_input(
         shape=declaration.get("shape", "scalar"),
     )
     local_symbols = {unknown_name: unknown}
-    # The names of the entry come first, then the properties of the region.
+    # The names of the entry come first, then the properties of the block.
     model_symbols = collections.ChainMap(local_symbols, symbols)
 
     def declare(symbol: str, node, symbol_path: str):
@@ -1356,7 +1489,7 @@ def conservation_law_from_input(
         local_symbols[symbol] = node
 
     def formula(value, value_path: str):
-        return parse_value(value, model_symbols, coordinate_system, value_path)
+        return parse_value(value, model_symbols, coordinate_system, value_path, functions)
 
     states = {}
     for state_name, state_entry in section(entry, "states", path).items():
@@ -1375,6 +1508,7 @@ def conservation_law_from_input(
         declare(state_name, node, state_path)
         states[node] = state_entry["rate"]
 
+    expressions = {}
     for expression_name, value in section(entry, "expressions", path).items():
         expression_path = f"{path}.expressions.{expression_name}"
         unit = None
@@ -1387,6 +1521,7 @@ def conservation_law_from_input(
             raise InputError(f"{expression_path}: the expression has no value")
         check_expression_dimension(node, expression_name, unit, expression_path)
         declare(expression_name, node, expression_path)
+        expressions[expression_name] = node
 
     terms = {key: formula(entry.get(key), f"{path}.{key}") for key in term_keys}
     state_rates = {
@@ -1396,7 +1531,7 @@ def conservation_law_from_input(
         flux_name: formula(value, f"{path}.boundary_fluxes.{flux_name}")
         for flux_name, value in section(entry, "boundary_fluxes", path).items()
     }
-    return at(
+    law = at(
         path,
         conservation_law,
         name=name,
@@ -1406,3 +1541,4 @@ def conservation_law_from_input(
         flux_name=entry.get("flux_name"),
         **terms,
     )
+    return law, expressions

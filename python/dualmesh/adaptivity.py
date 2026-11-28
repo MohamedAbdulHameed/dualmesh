@@ -28,17 +28,15 @@ A worked example::
 
 
     def build(mesh):
-        problem = dualmesh.Problem(mesh)
+        problem = dualmesh.engine.Problem(mesh)
         problem.add_variable("u")
         problem.add_kernel("diffusion", variable="u")
-        problem.add_kernel("body_force", variable="u", value=1.0)
+        problem.add_kernel("body_force", variable="u", source=1.0)
         problem.add_boundary_condition("Dirichlet", mesh.sideset_names(), variable="u", value=0.0)
         return problem
 
 
-    result = dualmesh.solve_with_adaptive_refinement(
-        build, initial_mesh, variable="u", num_cycles=4
-    )
+    result = dualmesh.solve_with_adaptive_refinement(build, initial_mesh, field="u", cycles=4)
     print(result.summary())
     problem = result.problem  # the problem on the finest mesh
 """
@@ -53,9 +51,9 @@ from typing import Callable
 import numpy
 
 from . import _core
-from .console import header, inner_study, report_level
+from .console import header, inner_study, quantities, report_level, section
 from .engine import Problem, reached_end
-from .tables import ResultTables, Table
+from .tables import ResultTables, Table, printed_number
 
 __all__ = [
     "AdaptivityResult",
@@ -163,30 +161,30 @@ def refine_marked(mesh, marked: Sequence[bool]):
     return hierarchy.mesh(), numpy.asarray(hierarchy.origins(), dtype=numpy.int64)
 
 
-def mark_by_fraction(indicators, fraction: float = 0.3) -> numpy.ndarray:
+def mark_by_fraction(indicators, refine_fraction: float = 0.3) -> numpy.ndarray:
     """Mark the given fraction of the elements with the largest indicators.
 
-    This is the simplest marking rule: with ``fraction=0.3`` the worst thirty
+    This is the simplest marking rule: with ``refine_fraction=0.3`` the worst thirty
     per cent of the elements are refined at every cycle, so the mesh grows at a
     predictable rate whatever the shape of the error distribution.  It marks
-    ceil(fraction N) of the N elements, and none when every indicator is zero.
+    ceil(refine_fraction N) of the N elements, and none when every indicator is zero.
     """
     values = numpy.asarray(indicators, dtype=float).ravel()
-    if not 0.0 < fraction <= 1.0:
-        raise ValueError("fraction must lie in (0, 1].")
+    if not 0.0 < refine_fraction <= 1.0:
+        raise ValueError("refine_fraction must lie in (0, 1].")
     marked = numpy.zeros(values.size, dtype=bool)
     if values.size == 0 or not values.max() > 0.0:
         return marked
-    count = math.ceil(fraction * values.size)
+    count = math.ceil(refine_fraction * values.size)
     marked[numpy.argsort(values)[-count:]] = True
     return marked
 
 
-def mark_by_error_fraction(indicators, fraction: float = 0.5) -> numpy.ndarray:
+def mark_by_error_fraction(indicators, refine_fraction: float = 0.5) -> numpy.ndarray:
     """Mark the smallest set of elements that carries the given share of the
     total squared error.
 
-    This is bulk, or Dörfler, marking: with ``fraction=0.5`` just enough
+    This is bulk, or Dörfler, marking: with ``refine_fraction=0.5`` just enough
     elements are refined to account for half of the total error.  It refines
     few elements when the error is concentrated in a few of them and many when
     the error is spread out, which is the behaviour that proofs of convergence
@@ -196,14 +194,14 @@ def mark_by_error_fraction(indicators, fraction: float = 0.5) -> numpy.ndarray:
     SIAM Journal on Numerical Analysis 33 (1996) 1106-1124.
     """
     values = numpy.asarray(indicators, dtype=float).ravel()
-    if not 0.0 < fraction <= 1.0:
-        raise ValueError("fraction must lie in (0, 1].")
+    if not 0.0 < refine_fraction <= 1.0:
+        raise ValueError("refine_fraction must lie in (0, 1].")
     squared = values**2
     order = numpy.argsort(squared)[::-1]
     running = numpy.cumsum(squared[order])
     if running[-1] <= 0.0:
         return numpy.zeros(values.size, dtype=bool)
-    count = int(numpy.searchsorted(running, fraction * running[-1]) + 1)
+    count = int(numpy.searchsorted(running, refine_fraction * running[-1]) + 1)
     marked = numpy.zeros(values.size, dtype=bool)
     marked[order[:count]] = True
     return marked
@@ -240,9 +238,9 @@ def _marks(hierarchy: _Hierarchy, indicators, marker, coarsen_fraction: float, m
     return refine, _coarsening(indicators, coarsen_fraction, refine, hierarchy.coarsenable())
 
 
-def _variable_names(variable: str | Sequence[str]) -> list:
+def _variable_names(names: str | Sequence[str]) -> list:
     """The variables whose error indicators drive the marking: one name, or several."""
-    return [variable] if isinstance(variable, str) else list(variable)
+    return [names] if isinstance(names, str) else list(names)
 
 
 def _indicators(problem: Problem, names: list) -> numpy.ndarray:
@@ -318,21 +316,21 @@ class AdaptivityResult(ResultTables):
 def solve_with_adaptive_refinement(
     build_problem: Callable[[object], Problem],
     mesh,
-    variable: str | Sequence[str],
-    num_cycles: int = 3,
+    field: str | Sequence[str],
+    cycles: int = 3,
     marker: Callable[[numpy.ndarray], numpy.ndarray] = mark_by_error_fraction,
-    max_elements: int | None = None,
+    maximum_elements: int | None = None,
     callback: Callable[[int, Problem, numpy.ndarray], None] | None = None,
-    report: str = "full",
+    report: str = "summary",
     boundaries: dict | None = None,
     coarsen_fraction: float = 0.0,
     maximum_refinement_level: int | None = None,
     **options,
 ):
-    """Solve, estimate, mark and adapt, at most ``num_cycles`` times.
+    """Solve, estimate, mark and adapt, at most ``cycles`` times.
 
     ``build_problem`` is called with a mesh and returns a
-    :class:`~dualmesh.Problem` defined on it, ready to solve.  The problem is
+    :class:`~dualmesh.engine.Problem` defined on it, ready to solve.  The problem is
     built anew on every mesh, which keeps its boundary conditions and
     properties exactly as the user wrote them, and its solve starts from the
     solution of the last mesh, carried to the new one: under DMCDM each field
@@ -342,11 +340,11 @@ def solve_with_adaptive_refinement(
     the smallest indicators, up to that share of the total squared error, and
     ``maximum_refinement_level`` bounds the levels of refinement, each of which
     halves the size of a cell.  The loop stops when no element below that level
-    is marked, or once the mesh has grown past ``max_elements``.
+    is marked, or once the mesh has grown past ``maximum_elements``.
     ``callback(cycle, problem, indicators)`` is called after every solve, which
     is where a calculation writes output or records a convergence history.
 
-    ``variable`` names the variable whose error indicator drives the marking,
+    ``field`` names the variable whose error indicator drives the marking,
     or several (the components of a velocity), whose indicators add as
     squares.  ``boundaries`` maps side set names to the projections of their
     curves, ``projection((x, y, z))`` giving the point of the curve for a
@@ -356,24 +354,24 @@ def solve_with_adaptive_refinement(
     distributed run every process holds the whole mesh and
     marks it from the indicators of the whole mesh.
 
-    ``report`` sets what the study prints: ``"full"`` (the default: a line
-    for each cycle and the summary), ``"summary"`` (one line that names the
-    study, then the summary) or ``"none"``.  The solves inside the study
+    ``report`` sets what the study prints: ``"summary"`` (the default: the
+    header of the study, then the summary), ``"full"`` (also a line for
+    each cycle) or ``"none"``.  The solves inside the study
     print nothing.  The other keyword arguments are the solver options of
-    :meth:`~dualmesh.Problem.solve`.
+    :meth:`~dualmesh.engine.Problem.solve`.
 
     Returns an :class:`AdaptivityResult` with the problem on the last,
     finest mesh, that mesh and the history of the cycles.
     """
-    if num_cycles < 1:
-        raise ValueError("num_cycles must be at least one.")
+    if cycles < 1:
+        raise ValueError("cycles must be at least one.")
     level = report_level(report, "solve_with_adaptive_refinement")
-    if level == "full":
-        print(header("adaptive refinement"))
-    names = _variable_names(variable)
+    names = _variable_names(field)
     if level != "none":
+        print(header(f"adaptive refinement of {', '.join(names)}, at most {cycles} cycles"))
+    if level == "full":
         print(
-            f"dualmesh adaptive refinement of {', '.join(names)}: at most {num_cycles} cycles",
+            "Cycles\n  cycle    cells   unknowns   estimated error\n  -----    -----   --------   ---------------",
             flush=True,
         )
     result = AdaptivityResult(problem=None, mesh=mesh)
@@ -381,7 +379,7 @@ def solve_with_adaptive_refinement(
     # one cycle to the next, as newest-vertex bisection needs, and a refined cell can coarsen.
     hierarchy = _Hierarchy(mesh)
     start = {}
-    for cycle in range(num_cycles):
+    for cycle in range(cycles):
         with inner_study():
             problem = build_problem(mesh)
             # The solve starts from the solution of the last mesh, carried to this one.
@@ -391,15 +389,16 @@ def solve_with_adaptive_refinement(
         result.problem, result.mesh = problem, mesh
         result._record(mesh, problem, indicators)
         if level == "full":
+            error = printed_number(float(result.estimated_error[-1]), 2)
             print(
-                f"  cycle {cycle}: {mesh.num_elements} elements, {problem.num_global_dofs} unknowns, estimated error {result.estimated_error[-1]:.6g}",
+                f"  {cycle:5d}  {mesh.num_elements:7d}  {problem.num_global_dofs:9d}  {error:>16}",
                 flush=True,
             )
         if callback is not None:
             callback(cycle, problem, indicators)
-        if cycle == num_cycles - 1:
+        if cycle == cycles - 1:
             break
-        if max_elements is not None and mesh.num_elements >= max_elements:
+        if maximum_elements is not None and mesh.num_elements >= maximum_elements:
             break
         refine, coarsen = _marks(
             hierarchy, indicators, marker, coarsen_fraction, maximum_refinement_level
@@ -498,13 +497,13 @@ def _adapted_problem(hierarchy, problem, build_problem, refine, coarsen, max_lev
 def solve_transient_with_adaptive_refinement(
     build_problem: Callable[[object], Problem],
     mesh,
-    variable: str | Sequence[str],
+    field: str | Sequence[str],
     end_time: float,
     time_step: float,
-    interval: int,
+    step_interval: int,
     marker: Callable[[numpy.ndarray], numpy.ndarray] = mark_by_error_fraction,
     callback: Callable[[int, Problem, numpy.ndarray], None] | None = None,
-    report: str = "full",
+    report: str = "summary",
     coarsen_fraction: float = 0.0,
     maximum_refinement_level: int | None = None,
     start_time: float = 0.0,
@@ -512,14 +511,14 @@ def solve_transient_with_adaptive_refinement(
     **options,
 ):
     """Run a transient problem from ``start_time`` to ``end_time``, adapting the mesh after every
-    ``interval`` accepted time steps.
+    ``step_interval`` accepted time steps.
 
-    ``build_problem`` is called with a mesh and returns a :class:`~dualmesh.Problem` defined on
+    ``build_problem`` is called with a mesh and returns a :class:`~dualmesh.engine.Problem` defined on
     it, ready to solve, as for :func:`solve_with_adaptive_refinement`.  The loop repeats these
     steps until it reaches ``end_time``:
 
-    #. It takes ``interval`` accepted steps with :meth:`~dualmesh.Problem.solve_transient`.
-    #. It computes the indicators of ``variable`` in the state reached, and calls
+    #. It takes ``step_interval`` accepted steps with :meth:`~dualmesh.engine.Problem.solve_transient`.
+    #. It computes the indicators of ``field`` in the state reached, and calls
        ``callback(interval_index, problem, indicators)``.
     #. It marks the cells to refine with ``marker``, among the cells below
        ``maximum_refinement_level``, and the cells to coarsen with ``coarsen_fraction``, as
@@ -533,30 +532,32 @@ def solve_transient_with_adaptive_refinement(
     The loop also ends after an interval that does not advance the time, as a solve that fails
     at its first step leaves it when the solver option ``error_on_divergence`` is off.
 
-    Each interval is a new call of :meth:`~dualmesh.Problem.solve_transient`, so the step
+    Each interval is a new call of :meth:`~dualmesh.engine.Problem.solve_transient`, so the step
     controller restarts at each adaptation: the first step of an interval is the step that the
     controller chose before the change, and the controller keeps no history of the steps before
     it.  ``time_step`` is the first step of the run.
 
-    ``variable`` names the variable whose error indicator drives the marking, or several, whose
+    ``field`` names the variable whose error indicator drives the marking, or several, whose
     indicators add as squares.  ``output`` is an :class:`~dualmesh.Output` group that every
     interval writes to, so the files of all the meshes form one series.  ``report`` sets what
     the loop prints: ``"full"`` (a line at the start, one at each change of the mesh and one at
     the end), ``"summary"`` (the lines at the start and the end) or ``"none"``.  The runs inside
     the loop print nothing.  The other keyword arguments are the options of
-    :meth:`~dualmesh.Problem.solve_transient`, such as ``time_stepper``, and the solver options,
+    :meth:`~dualmesh.engine.Problem.solve_transient`, such as ``step_control``, and the solver options,
     for every interval.
 
     Returns a :class:`TransientAdaptivityResult` with the problem and the mesh at
     ``end_time``, the times of the accepted steps, the history of the post-processors across
     the meshes and one record per interval.
     """
-    if interval < 1:
-        raise ValueError("interval must be at least one.")
+    if step_interval < 1:
+        raise ValueError("step_interval must be at least one.")
     level = report_level(report, "solve_transient_with_adaptive_refinement")
     if level != "none":
-        print(f"dualmesh transient solve, the mesh adapted every {interval} steps", flush=True)
-    names = _variable_names(variable)
+        print(header(f"transient solve, the mesh adapted every {step_interval} steps"))
+    if level == "full":
+        print("Adaptations\n  time [s]      cells\n  --------      -----", flush=True)
+    names = _variable_names(field)
     result = TransientAdaptivityResult(problem=None, mesh=mesh)
     # One hierarchy for the whole run, as in the steady loop.
     hierarchy = _Hierarchy(mesh)
@@ -571,7 +572,7 @@ def solve_transient_with_adaptive_refinement(
                 end_time=end_time,
                 time_step=time_step,
                 start_time=start_time,
-                max_steps=interval,
+                maximum_steps=step_interval,
                 output=output,
                 **options,
             )
@@ -598,9 +599,15 @@ def solve_transient_with_adaptive_refinement(
             if adapted is not None:
                 problem, mesh = adapted
                 if level == "full":
-                    print(f"  t = {start_time:.6g} s: {mesh.num_elements} cells", flush=True)
+                    print(
+                        f"  {printed_number(start_time, 6):>8}  {mesh.num_elements:9d}", flush=True
+                    )
     if level != "none":
-        print(f"  {len(result.times)} accepted steps, {mesh.num_elements} cells at the end")
+        rows = [
+            ["time steps accepted", str(len(result.times)), ""],
+            ["cells at the end", str(mesh.num_elements), ""],
+        ]
+        print(section("Solve", quantities(rows)))
     result.problem, result.mesh = problem, mesh
     result.history = Table(history.names, history.units, rows)
     return result

@@ -23,6 +23,6 @@ boundary_conditions:
     convection: {heat_transfer_coefficient: 25 W/(m^2*K), ambient_temperature: 293 K}
 
 postprocessors:
-  heat_through_left: {boundary_flux: heat_flux, boundary: left}
-  heat_through_top: {boundary_flux: heat_flux, boundary: top}
+  heat_through_left: {flow: heat_flux, boundary: left}
+  heat_through_top: {flow: heat_flux, boundary: top}
   peak_temperature: {maximum: temperature}

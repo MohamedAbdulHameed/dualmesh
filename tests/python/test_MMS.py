@@ -177,7 +177,7 @@ def study_of(
 ):
     """A manufactured solution of one physics."""
     study = mms.ManufacturedSolution(
-        fields, dimension=dimension, coordinates=coordinates, flux_boundaries=flux_boundaries
+        fields, dimension=dimension, coordinate_system=coordinates, flux_boundaries=flux_boundaries
     )
     study.add_physics(physics, **parameters)
     return study
@@ -330,7 +330,7 @@ def test_transient_diffusion_in_space_and_time(method):
         2,
         "general_form_PDE",
         variables="u",
-        d=1.0,
+        storage=1.0,
         c="1 + 0.5*x",
     )
     result = study.convergence_study(
@@ -341,7 +341,7 @@ def test_transient_diffusion_in_space_and_time(method):
             "end_time": 0.25,
             "time_step": lambda h: h / 4,
             "time_scheme": "Crank-Nicolson",
-            "time_stepper": "fixed",
+            "step_control": {"by": "fixed"},
         },
     )
     check(result, "u", method, "Quad4", norms=("l2",))
@@ -392,8 +392,8 @@ def test_spherical_diffusion(method):
 # Solid mechanics: a vector problem
 # ---------------------------------------------------------------------------
 elastic_fields_2d = {
-    "disp_x": "0.01*sin(pi*x)*cos(pi*y) + 0.002*x*y",
-    "disp_y": "0.01*cos(pi*x)*sin(pi*y) - 0.001*x**2",
+    "displacement_x": "0.01*sin(pi*x)*cos(pi*y) + 0.002*x*y",
+    "displacement_y": "0.01*cos(pi*x)*sin(pi*y) - 0.001*x**2",
 }
 
 
@@ -405,12 +405,12 @@ def test_plane_elasticity(method, element_type, formulation):
         elastic_fields_2d,
         2,
         "solid_mechanics",
-        youngs_modulus=200.0,
-        poissons_ratio=0.3,
+        Young_modulus=200.0,
+        Poisson_ratio=0.3,
         formulation=formulation,
     )
     result = study.convergence_study(square_family(element_type), [4, 8, 16, 32], method=method)
-    for variable in ("disp_x", "disp_y"):
+    for variable in ("displacement_x", "displacement_y"):
         check(result, variable, method, element_type)
 
 
@@ -420,17 +420,17 @@ def test_axisymmetric_elasticity(method, element_type):
     """The radial equation carries the hoop stress sigma_tt / r, which only an
     axisymmetric manufactured solution tests."""
     study = study_of(
-        {"disp_r": "0.01*x*sin(y) + 0.002*x**2", "disp_z": "0.01*cos(x)*y"},
+        {"displacement_r": "0.01*x*sin(y) + 0.002*x**2", "displacement_z": "0.01*cos(x)*y"},
         2,
         "solid_mechanics",
         coordinates="axisymmetric",
-        youngs_modulus=200.0,
-        poissons_ratio=0.3,
+        Young_modulus=200.0,
+        Poisson_ratio=0.3,
     )
     result = study.convergence_study(
         square_family(element_type, 0.5, 1.5), [4, 8, 16, 32], method=method
     )
-    for variable in ("disp_r", "disp_z"):
+    for variable in ("displacement_r", "displacement_z"):
         check(result, variable, method, element_type)
 
 
@@ -439,15 +439,15 @@ def test_axisymmetric_elasticity(method, element_type):
 def test_three_dimensional_elasticity(method, element_type):
     study = study_of(
         {
-            "disp_x": "0.01*sin(pi*x)*y*z",
-            "disp_y": "0.01*cos(pi*y)*x + 0.002*z**2",
-            "disp_z": "0.01*sin(pi*z)*x*y",
+            "displacement_x": "0.01*sin(pi*x)*y*z",
+            "displacement_y": "0.01*cos(pi*y)*x + 0.002*z**2",
+            "displacement_z": "0.01*sin(pi*z)*x*y",
         },
         3,
         "solid_mechanics",
-        youngs_modulus=200.0,
-        poissons_ratio=0.3,
+        Young_modulus=200.0,
+        Poisson_ratio=0.3,
     )
     result = study.convergence_study(cube_family(element_type), [3, 6, 12], method=method)
-    for variable in ("disp_x", "disp_y", "disp_z"):
+    for variable in ("displacement_x", "displacement_y", "displacement_z"):
         check(result, variable, method, element_type)

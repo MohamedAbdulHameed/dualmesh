@@ -18,7 +18,7 @@ def bratu(factor):
     """-u'' = factor exp(u) on (0, 1) with u(0) = u(1) = 0, which has a solution for factor
     below its critical value 3.51 and none above it."""
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=20)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u", diffusivity=1.0)
     problem.add_kernel("parsed_kernel", variable="u", source=f"{factor}*exp(u)")
@@ -36,7 +36,7 @@ def test_the_linear_solver_solves_a_linear_problem():
     """-u'' = 1 with u(0) = u(1) = 0 has the solution u = x (1 - x) / 2, which linear
     elements reproduce at the nodes."""
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=10)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u", diffusivity=1.0)
     problem.add_kernel("parsed_kernel", variable="u", source="1")
@@ -53,7 +53,7 @@ def test_options_of_the_nonlinear_solver_reach_it():
     full = bratu(1.0)
     full_result = full.solve(report="none")
     damped = bratu(1.0)
-    damped_result = damped.solve(petsc_options="-snes_linesearch_damping 0.5", report="none")
+    damped_result = damped.solve(PETSc_options="-snes_linesearch_damping 0.5", report="none")
     assert damped_result.total_iterations > full_result.total_iterations + 3
     assert numpy.abs(damped.values("u") - full.values("u")).max() < 1e-9
 
@@ -66,9 +66,9 @@ def test_relaxation_damps_every_step_after_the_first():
     the step U + gamma dU."""
     gamma = 0.3
     full = bratu(1.0)
-    full_result = full.solve(nonlinear_solver="picard", report="none")
+    full_result = full.solve(nonlinear_solver="Picard", report="none")
     relaxed = bratu(1.0)
-    relaxed_result = relaxed.solve(nonlinear_solver="picard", relaxation=gamma, report="none")
+    relaxed_result = relaxed.solve(nonlinear_solver="Picard", relaxation=gamma, report="none")
 
     def last_factor(result):
         norms = [record.residual_norm for record in result.history]
@@ -95,10 +95,10 @@ def test_the_line_search_never_accepts_a_larger_residual():
 def test_a_continuum_without_poissons_ratio_is_refused():
     """Poisson's ratio has no value that suits every material, so a missing one is an error."""
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     with pytest.raises(InputError, match="Poisson's ratio is not given"):
         solid = problem.add_physics(
-            "solid_mechanics", formulation="plane_strain", youngs_modulus=1e9
+            "solid_mechanics", formulation="plane_strain", Young_modulus=1e9
         )
         solid.add_boundary_condition("fixed", boundary="left")
         problem.solve(report="none")
@@ -107,15 +107,15 @@ def test_a_continuum_without_poissons_ratio_is_refused():
 def test_phase_field_fracture_at_finite_strain_is_refused():
     """The degradation of the elastic energy acts on the small strain path only."""
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     with pytest.raises(InputError, match="phase-field fracture is available at small strain only"):
         solid = problem.add_physics(
             "solid_mechanics",
             formulation="plane_strain",
-            youngs_modulus=1e9,
-            poissons_ratio=0.3,
-            large_deformation=True,
-            phase_field_fracture={"toughness": 100.0, "length": 0.01},
+            Young_modulus=1e9,
+            Poisson_ratio=0.3,
+            kinematics="finite",
+            phase_field_fracture={"fracture_energy": 100.0, "phase_field_length": 0.01},
         )
         solid.add_boundary_condition("fixed", boundary="left")
         problem.solve(report="none")
@@ -123,9 +123,11 @@ def test_phase_field_fracture_at_finite_strain_is_refused():
 
 def test_the_tolerances_of_PETSc_nonlinear_solver_are_refused():
     """Newton's method is tested equation by equation, so snes_rtol would have no effect."""
-    problem = dualmesh.Problem(dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=4))
+    problem = dualmesh.engine.Problem(
+        dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=4)
+    )
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_boundary_condition("Dirichlet", "left", variable="u", value=0.0)
     with pytest.raises(InputError, match="has no effect"):
-        problem.solve(petsc_options="-snes_rtol 1e-6", report="none")
+        problem.solve(PETSc_options="-snes_rtol 1e-6", report="none")

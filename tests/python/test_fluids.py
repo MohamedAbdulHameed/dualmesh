@@ -13,7 +13,7 @@ default_penalty = 1.0e8
 
 def flow_problem(mesh, viscosity=1.0, density=0.0, penalty=default_penalty, method="dmcdm"):
     """Penalty formulation of a two-dimensional incompressible flow."""
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_variable("v")
     velocities = ["u", "v"]
@@ -21,13 +21,13 @@ def flow_problem(mesh, viscosity=1.0, density=0.0, penalty=default_penalty, meth
         problem.add_kernel(
             "viscous_stress",
             variable=variable,
-            velocities=velocities,
+            velocity=velocities,
             dynamic_viscosity=viscosity,
         )
         problem.add_kernel(
             "penalty_incompressibility",
             variable=variable,
-            velocities=velocities,
+            velocity=velocities,
             penalty_parameter=penalty,
         )
         if density > 0.0:
@@ -37,7 +37,7 @@ def flow_problem(mesh, viscosity=1.0, density=0.0, penalty=default_penalty, meth
                 velocity=velocities,
                 coefficient=density,
             )
-    problem.add_property("penalty_pressure", velocities=velocities, penalty_parameter=penalty)
+    problem.add_property("penalty_pressure", velocity=velocities, penalty_parameter=penalty)
     return problem
 
 
@@ -240,7 +240,7 @@ def test_example_9_8_4_cavity_Reynolds_1000():
 
 def test_example_9_8_4_cavity_Reynolds_1000_by_direct_iteration():
     """The same solution obtained by direct (Picard) iteration with relaxation."""
-    problem = lid_driven_cavity(1000, nonlinear_solver="picard", relaxation=0.5)
+    problem = lid_driven_cavity(1000, nonlinear_solver="Picard", relaxation=0.5)
     points = numpy.column_stack([numpy.full(len(cavity_y), 0.5), cavity_y])
     assert problem.sample("u", points) == pytest.approx(cavity_re1000, abs=2e-3)
 
@@ -323,7 +323,7 @@ def layered_channel(method, num_y):
             lambda x, y, z, axis=axis, position=position: abs((x, y)[axis] - position) < tolerance,
         )
 
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     velocities = ["velocity_x", "velocity_y"]
     for name in velocities + ["pressure"]:
         problem.add_variable(name)
@@ -334,22 +334,22 @@ def layered_channel(method, num_y):
             problem.add_kernel(
                 "viscous_stress",
                 variable=variable,
-                velocities=velocities,
+                velocity=velocities,
                 dynamic_viscosity=viscosity,
-                form="laplacian",
+                viscous_form="laplacian",
                 block=[block],
             )
             problem.add_kernel(
                 "pressure_gradient",
                 variable=variable,
-                velocities=velocities,
+                velocity=velocities,
                 pressure="pressure",
                 block=[block],
             )
-    problem.add_kernel("body_force", variable="velocity_x", value=layer_force)
-    problem.add_kernel("mass_conservation", variable="pressure", velocities=velocities)
+    problem.add_kernel("body_force", variable="velocity_x", source=layer_force)
+    problem.add_kernel("mass_conservation", variable="pressure", velocity=velocities)
     problem.add_boundary_condition(
-        "mass_flux", ["left", "right", "bottom", "top"], variable="pressure", velocities=velocities
+        "mass_flux", ["left", "right", "bottom", "top"], variable="pressure", velocity=velocities
     )
     for variable in velocities:
         problem.add_boundary_condition("Dirichlet", ["bottom", "top"], variable=variable, value=0.0)
@@ -419,14 +419,12 @@ def spherical_source_flow(method, num_elements, inflow):
     -mu C / 2 with mu = 1, under the penalty formulation with its defaults, for v_r = ``inflow``
     at r = 1 and a free outlet at r = 2."""
     mesh = dualmesh.generate_line_mesh(start=1.0, end=2.0, num_elements=num_elements)
-    problem = dualmesh.Problem(mesh, method=method, coordinates="spherical")
+    problem = dualmesh.engine.Problem(mesh, method=method, coordinate_system="spherical")
     problem.add_variable("radial_velocity")
     velocities = ["radial_velocity"]
-    problem.add_kernel("viscous_stress", variable="radial_velocity", velocities=velocities)
-    problem.add_kernel(
-        "penalty_incompressibility", variable="radial_velocity", velocities=velocities
-    )
-    problem.add_property("penalty_pressure", velocities=velocities)
+    problem.add_kernel("viscous_stress", variable="radial_velocity", velocity=velocities)
+    problem.add_kernel("penalty_incompressibility", variable="radial_velocity", velocity=velocities)
+    problem.add_property("penalty_pressure", velocity=velocities)
     problem.add_boundary_condition("Dirichlet", "left", variable="radial_velocity", value=inflow)
     problem.solve(report="none")
     r = problem.node_coordinates()[:, 0]
@@ -500,13 +498,13 @@ def axisymmetric_source_flow(method, num_elements, inflow):
         num_y_elements=2,
         element_type="Quad4",
     )
-    problem = dualmesh.Problem(mesh, method=method, coordinates="axisymmetric")
+    problem = dualmesh.engine.Problem(mesh, method=method, coordinate_system="axisymmetric")
     velocities = ["radial_velocity", "axial_velocity"]
     for variable in velocities:
         problem.add_variable(variable)
-        problem.add_kernel("viscous_stress", variable=variable, velocities=velocities)
-        problem.add_kernel("penalty_incompressibility", variable=variable, velocities=velocities)
-    problem.add_property("penalty_pressure", velocities=velocities)
+        problem.add_kernel("viscous_stress", variable=variable, velocity=velocities)
+        problem.add_kernel("penalty_incompressibility", variable=variable, velocity=velocities)
+    problem.add_property("penalty_pressure", velocity=velocities)
     problem.add_boundary_condition("Dirichlet", "left", variable="radial_velocity", value=inflow)
     problem.add_boundary_condition(
         "Dirichlet", ["left", "bottom", "top"], variable="axial_velocity", value=0.0

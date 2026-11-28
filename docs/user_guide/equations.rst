@@ -2,10 +2,15 @@ Equations written as text
 =========================
 
 The ``general_form_PDE`` physics solves partial differential equations that you
-write as text, as they are printed, or give by their coefficients.  This page
-defines the language of the equations and of their boundary conditions, and
-then writes a series of equations, each beside its mathematical form.  It
-assumes the object-level API of :doc:`/user_guide/problem_setup`.
+write as text, as they are printed, or give by their coefficients.  It is a
+physics of the developer layer, :class:`dualmesh.engine.Problem`, which
+:doc:`/user_guide/problem_setup` describes, and the input has no key for it.
+In the input, a balance law of your own of a scalar unknown is an entry of the
+``models`` section (see :ref:`input-models` and :doc:`/tutorials/user_model`).
+``general_form_PDE`` also takes vector fields, second time derivatives and
+equations of any form that reduces to a flux and a source.  This page defines
+the language of the equations and of their boundary conditions, and then
+writes a series of equations, each beside its mathematical form.
 
 The examples start from this mesh of the unit square, with lengths in
 :math:`\mathrm{m}`, unless they build their own:
@@ -228,7 +233,7 @@ use the fields and the definitions before it:
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    pde = problem.add_physics(
        "general_form_PDE",
        variables="u",
@@ -359,7 +364,7 @@ where :math:`\Omega` is the domain and :math:`\partial \Omega` its boundary.
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    pde = problem.add_physics("general_form_PDE", variables="u", equations="-laplacian(u) = 1")
    pde.add_boundary_condition("u = 0", boundary=walls)
    problem.solve()
@@ -387,7 +392,7 @@ is the derivative along the outward unit normal :math:`\mathbf{n}`.
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="DMCDM")
+   problem = dualmesh.engine.Problem(mesh, method="DMCDM")
    heat = problem.add_physics(
        "general_form_PDE",
        variables="T",
@@ -421,7 +426,7 @@ velocity vanishes:
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    pde = problem.add_physics(
        "general_form_PDE",
        variables="c",
@@ -445,7 +450,7 @@ flow carrying the species out:
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    pde = problem.add_physics(
        "general_form_PDE",
        variables="c",
@@ -473,7 +478,7 @@ where :math:`\mathbf{K}` is a dimensionless diffusivity tensor.
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    pde = problem.add_physics(
        "general_form_PDE", variables="u", equations="-div(dot([[10, 1], [1, 1]], grad(u))) = 1"
    )
@@ -495,7 +500,7 @@ vanishes, as it does at the start of Newton's method from :math:`u = 0`:
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    pde = problem.add_physics(
        "general_form_PDE",
        variables="u",
@@ -528,7 +533,7 @@ with the dimensionless chemical potential :math:`w` as a second field:
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    mixture = problem.add_physics(
        "general_form_PDE",
        variables=["c", "w"],
@@ -567,7 +572,7 @@ the largest :math:`k_\mathrm{eff}` (see :ref:`tutorial-criticality`):
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    neutrons = problem.add_physics(
        "general_form_PDE",
        variables=["phi1", "phi2"],
@@ -578,7 +583,7 @@ the largest :math:`k_\mathrm{eff}` (see :ref:`tutorial-criticality`):
        ],
    )
    neutrons.add_boundary_condition(["phi1 = 0", "phi2 = 0"], boundary=walls)
-   k_eff = 1.0 / problem.solve_eigenvalue(num_modes=1).eigenvalues[0]
+   k_eff = 1.0 / problem.solve_eigenvalue(count=1).eigenvalues[0]
 
 The script ``examples/reactor_criticality.py`` solves the same core on a
 square of side :math:`2\ \mathrm{m}` through the input, with one model of
@@ -605,7 +610,7 @@ has a heat source that falls to zero at its surface, which is held at
    cylinder = dualmesh.generate_rectangle_mesh(
        x_min=0.0, x_max=0.01, y_min=0.0, y_max=0.02, num_x_elements=10, num_y_elements=20
    )
-   problem = dualmesh.Problem(cylinder, method="FEM", coordinates="axisymmetric")
+   problem = dualmesh.engine.Problem(cylinder, method="FEM", coordinate_system="axisymmetric")
    heat = problem.add_physics(
        "general_form_PDE",
        variables="T",
@@ -638,7 +643,7 @@ plane strain:
 
 .. code-block:: python
 
-   problem = dualmesh.Problem(mesh, method="FEM")
+   problem = dualmesh.engine.Problem(mesh, method="FEM")
    solid = problem.add_physics(
        "general_form_PDE",
        variables=[{"U": "vector"}],

@@ -64,7 +64,7 @@ the step length :math:`\alpha_\mathrm{ls}` from 1 until the scaled residual norm
 section satisfies
 :math:`\lVert \mathbf{R}(\mathbf{U} + \alpha_\mathrm{ls} \, \delta\mathbf{U}) \rVert_s \le
 (1 - 10^{-4} \alpha_\mathrm{ls}) \lVert \mathbf{R}(\mathbf{U}) \rVert_s`, at most
-``max_line_search_steps`` times (default 10).  The default ``"automatic"`` turns
+``maximum_line_search_steps`` times (default 10).  The default ``"automatic"`` turns
 the line search on when a kernel uses the limited advection scheme, whose
 limiter has kinks on which the full step can cycle, and off otherwise.
 
@@ -122,7 +122,7 @@ with :math:`\bar{R}_v` the largest reference norm of equation :math:`v` in the s
 A norm that added the raw residuals of several equations would follow the
 equation with the largest numbers, which depends on the units.  The iteration
 stops as diverged when an equation grows to more than :math:`10^6` times its
-size at the first iterate, or after ``max_iterations`` steps (default 50).
+size at the first iterate, or after ``maximum_iterations`` steps (default 50).
 
 Continuation
 ------------
@@ -273,7 +273,7 @@ differences over :math:`10^{-3} \Delta t`.
 Time step control
 -----------------
 
-The option ``time_stepper`` chooses how the step changes.
+The option ``step_control``, a mapping ``{"by": ...}``, chooses how the step changes.
 
 ``"error"`` (the default)
    The step follows an estimate :math:`e` of the local truncation error.
@@ -284,21 +284,21 @@ The option ``time_stepper`` chooses how the step changes.
    equal steps, so no step is shorter than :math:`\Delta t / 2` unless two
    targets are closer than that.
 
-``"iteration"``
-   A step that converged in fewer than ``optimal_iterations`` minus
+``"iterations"``
+   A step that converged in fewer than ``target_iterations`` minus
    ``iteration_window`` iterations (defaults 4 and 2) is followed by a step
    ``growth_factor`` times larger, and a step that needed more than
-   ``optimal_iterations`` plus ``iteration_window`` by a step
+   ``target_iterations`` plus ``iteration_window`` by a step
    ``cutback_factor`` times smaller.
 
-``"cfl"``
-   Each step gives the Courant number ``courant_number`` at the velocity of the
+``"Courant"``
+   Each step gives the Courant number ``Courant_number`` at the velocity of the
    step before, grown by at most ``growth_factor``.  It needs the projection
    integration of a flow, which measures the Courant number (:doc:`fluids`).
 
-With every stepper, a step whose nonlinear solve fails is discarded and retried
+With every step control, a step whose nonlinear solve fails is discarded and retried
 with the step times ``cutback_factor`` (default 0.5).  The steps land on the
-output times.  The run stops with an error after ``max_rejected_steps``
+output times.  The run stops with an error after ``maximum_rejected_steps``
 rejections in a row (default 10) or below the smallest step, which is
 :math:`10^{-6} \Delta t` by default.
 
@@ -433,7 +433,7 @@ Linear solvers
 
 PETSc solves each linear system
 :math:`\mathbf{J} \, \delta\mathbf{U} = -\mathbf{R}`.  Without
-``petsc_options``, the code chooses the method from the structure of the
+``PETSc_options``, the code chooses the method from the structure of the
 system, and :ref:`the choice of linear solver <linear-solver-choice>` lists the
 choices.  This section gives the theory behind them.
 
@@ -511,7 +511,7 @@ With it, the number of iterations of the generalized minimal residual method
 :math:`\mathbf{S} = \mathbf{C} - \mathbf{D} \mathbf{A}_v^{-1} \mathbf{G}`,
 which is dense.  Up to its sign, which the code takes from the coupling blocks of
 the matrix, :math:`\mathbf{S} \approx \mathbf{G}^T \mathbf{A}_v^{-1}
-\mathbf{G}`.  The option ``-dualmesh_schur`` in ``petsc_options`` chooses one
+\mathbf{G}`.  The option ``-dualmesh_schur`` in ``PETSc_options`` chooses one
 of three approximations, and a large flow takes ``lsc`` by default.
 
 The approximations use these operators on the pressure space, with

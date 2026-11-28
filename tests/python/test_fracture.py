@@ -71,13 +71,15 @@ def test_the_stress_intensity_of_an_imposed_williams_field_is_recovered(K_I, K_I
     scale = numpy.hypot(K_I, K_II)
     errors = []
     for n in (32, 64):
-        problem = dualmesh.Problem(cracked_square(n))
+        problem = dualmesh.engine.Problem(cracked_square(n))
         solid = problem.add_physics(
-            "solid_mechanics", formulation="plane_strain", youngs_modulus=E, poissons_ratio=nu
+            "solid_mechanics", formulation="plane_strain", Young_modulus=E, Poisson_ratio=nu
         )
         for half, lower in (("outer_upper", False), ("outer_lower", True)):
             ux, uy = williams(K_I, K_II, lower)
-            solid.add_boundary_condition([f"disp_x = {ux}", f"disp_y = {uy}"], boundary=half)
+            solid.add_boundary_condition(
+                [f"displacement_x = {ux}", f"displacement_y = {uy}"], boundary=half
+            )
         problem.solve(report="none")
         worst = 0.0
         for radii in ([0.2, 0.5], [0.3, 0.8]):
@@ -92,31 +94,42 @@ def test_the_stress_intensity_of_an_imposed_williams_field_is_recovered(K_I, K_I
 def test_phase_field_damage_of_a_uniform_bar_is_the_closed_form_and_does_not_heal():
     """A bar pulled uniformly (nu = 0) before its peak stress: the damage is uniform, d = 2H /
     (Gc/l + 2H) with H = E eps^2 / 2, and sigma = (1 - d)^2 E eps, exactly; unloaded, the bar keeps
-    its damage (the history does not fall) and carries (1 - d)^2 E eps on the way down."""
+    its damage (the history does not fall) and carries (1 - d)^2 E eps on the way down. The run
+    is quasi-static."""
     e1, G_c, length = 1e9, 100.0, 0.01
-    mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2)
-    problem = dualmesh.Problem(mesh)
-    solid = problem.add_physics(
-        "solid_mechanics",
-        formulation="plane_strain",
-        youngs_modulus=e1,
-        poissons_ratio=0.0,
-        phase_field_fracture={"toughness": G_c, "length": length},
+    bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}}})
+    bar.physics("solid_mechanics", formulation="plane_strain", inertia="neglected")
+    bar.properties(
+        Young_modulus=f"{e1} Pa",
+        Poisson_ratio=0,
+        fracture_energy=f"{G_c} J/m^2",
+        phase_field_length=f"{length} m",
     )
-    solid.add_boundary_condition("disp_x = 0", boundary="left")
-    solid.add_boundary_condition("disp_y = 0", boundary="bottom")
+    bar.boundary_conditions("left", displacement_x="0 m")
+    bar.boundary_conditions("bottom", displacement_y="0 m")
     # Up to the strain 2e-3, on the rising branch where the uniform state is stable, then back to
     # 1e-3.
-    solid.add_boundary_condition("disp_x = 1e-3*(t - 2*max(t - 2, 0))", boundary="right")
-    records = []
-    problem.set_time_step_callback(
-        lambda t, core: records.append(
-            (t, problem.values("damage").copy(), problem.property_at_centroids("stress")[0][0])
-        )
+    bar.boundary_conditions(
+        "right", displacement_x="[1e-3 m/s]*(time - 2*max(time - [2 s], [0 s]))"
     )
-    problem.solve_transient(end_time=2.5, time_step=0.5, time_stepper="fixed", report="none")
+    bar.postprocessors("least_damage", minimum="damage")
+    bar.postprocessors("most_damage", maximum="damage")
+    bar.postprocessors("stress", value="stress_xx", point=["0.25 m", "0.25 m"])
+    bar.time(end_time="2.5 s", time_step="0.5 s", step_control={"by": "fixed"})
+    solution = bar.solve(report="none")
+    rows = [
+        row
+        for row in zip(
+            solution.output_times,
+            solution.postprocessor("least_damage"),
+            solution.postprocessor("most_damage"),
+            solution.postprocessor("stress"),
+        )
+        if row[0] > 0
+    ]
+    assert len(rows) == 5
     peak_damage = None
-    for t, damage, stress in records:
+    for t, least, most, stress in rows:
         strain = 1e-3 * (t - 2 * max(t - 2, 0))
         if t <= 2.0 + 1e-12:
             H = e1 * strain**2 / 2
@@ -124,7 +137,7 @@ def test_phase_field_damage_of_a_uniform_bar_is_the_closed_form_and_does_not_hea
             peak_damage = expected
         else:
             expected = peak_damage
-        assert damage == pytest.approx(expected, rel=1e-9)
+        assert [least, most] == pytest.approx([expected, expected], rel=1e-9)
         assert stress == pytest.approx((1 - expected) ** 2 * e1 * strain, rel=1e-9)
 
 
@@ -143,18 +156,20 @@ def test_the_strain_split_of_Miehe_damages_a_plate_in_tension_and_not_in_compres
     Lame_lambda = e1 * nu / ((1 + nu) * (1 - 2 * nu))
     shear_modulus = e1 / (2 * (1 + nu))
     for sign in (1.0, -1.0):
-        problem = dualmesh.Problem(dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2))
+        problem = dualmesh.engine.Problem(dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2))
         solid = problem.add_physics(
             "solid_mechanics",
             formulation="plane_strain",
-            youngs_modulus=e1,
-            poissons_ratio=nu,
-            phase_field_fracture={"toughness": G_c, "length": length},
+            Young_modulus=e1,
+            Poisson_ratio=nu,
+            phase_field_fracture={"fracture_energy": G_c, "phase_field_length": length},
         )
-        solid.add_boundary_condition("disp_x = 0", boundary="left")
-        solid.add_boundary_condition("disp_y = 0", boundary=["bottom", "top"])
-        solid.add_boundary_condition(f"disp_x = {sign * strain!r}*t", boundary="right")
-        problem.solve_transient(end_time=1.0, time_step=0.5, time_stepper="fixed", report="none")
+        solid.add_boundary_condition("displacement_x = 0", boundary="left")
+        solid.add_boundary_condition("displacement_y = 0", boundary=["bottom", "top"])
+        solid.add_boundary_condition(f"displacement_x = {sign * strain!r}*t", boundary="right")
+        problem.solve_transient(
+            end_time=1.0, time_step=0.5, step_control={"by": "fixed"}, report="none"
+        )
         e = sign * strain
         H = (Lame_lambda / 2 + shear_modulus) * max(e, 0.0) ** 2
         damage = 2 * H / (G_c / length + 2 * H)

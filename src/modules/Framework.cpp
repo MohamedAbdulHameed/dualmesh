@@ -116,7 +116,7 @@ AnisotropicDiffusion::validParams()
       "constant diffusivity tensor K and the flux F = -K grad u, whose component i is "
       "F_i = -sum_j K_ij du/dx_j. A Neumann condition prescribes the inflow -n . F, with n the "
       "outward unit normal.");
-  p.addRequired("diffusivity_tensor",
+  p.addRequired("diffusivity",
                 ParameterKind::RealList,
                 "Entries of the diffusivity tensor K, constant in space and time. One value per "
                 "dimension gives the diagonal (K_xx, K_yy, K_zz). The square of the dimension "
@@ -129,7 +129,7 @@ AnisotropicDiffusion::validParams()
 
 AnisotropicDiffusion::AnisotropicDiffusion(const InputParameters & p) : Kernel(p)
 {
-  _entries = p.getRealList("diffusivity_tensor");
+  _entries = p.getRealList("diffusivity");
 }
 
 void
@@ -147,7 +147,7 @@ AnisotropicDiffusion::initialSetup(Problem & problem)
       for (int j = 0; j < dim; ++j)
         _K[i][j] = _entries[i * dim + j];
   else
-    throw InputError("'diffusivity_tensor' needs " + std::to_string(dim) + " or " +
+    throw InputError("'diffusivity' needs " + std::to_string(dim) + " or " +
                      std::to_string(dim * dim) + " values.");
 }
 
@@ -223,8 +223,9 @@ BodyForce::validParams()
       "W/m^3 of an equation for a temperature, the body force in N/m^3 of an equation for a "
       "displacement or a velocity component, or the production rate of an equation for a "
       "concentration. A positive value drives the variable up: it adds heat, or pushes along the "
-      "positive axis. The heat_conduction physics adds this kernel for its heat_source.");
-  p.addOptional("value",
+      "positive axis. The heat_conduction physics adds this kernel for its "
+      "volumetric_heat_source.");
+  p.addOptional("source",
                 ParameterKind::Function,
                 1.0,
                 "The source s per unit volume: a constant, a registered function of x, y, z and "
@@ -242,7 +243,7 @@ void
 BodyForce::initialSetup(Problem & problem)
 {
   Kernel::initialSetup(problem);
-  _f.setup(problem, _params, "value", name());
+  _f.setup(problem, _params, "source", name());
 }
 
 ADReal
@@ -341,7 +342,7 @@ void
 TimeDerivative::initialSetup(Problem & problem)
 {
   // The automatic rule is resolved again at each setup, for the mesh of that setup.
-  const bool reduced = _params.getBool("reduced_integration");
+  const bool reduced = reducedIntegration();
   if (_automatic)
     _quad = QuadratureSpec::parse("automatic", reduced);
   Kernel::initialSetup(problem);
@@ -773,7 +774,7 @@ NeumannBC::validParams()
       "unit normal. The inflow is the secondary variable of the duality pair. A boundary without "
       "any condition has this condition with q = 0.");
   p.addOptional(
-      "flux",
+      "inflow",
       ParameterKind::Function,
       0.0,
       "Prescribed inflow q = -n . F. A positive value enters the body: for heat transfer it is "
@@ -783,7 +784,7 @@ NeumannBC::validParams()
       "and t, which automatic differentiation differentiates. Default 0, the condition of a "
       "boundary without one: insulated for heat transfer and free of traction for elasticity.");
   deformation::addParameter(p,
-                            "the flux is per unit deformed area, and the code multiplies it by "
+                            "the inflow is per unit deformed area, and the code multiplies it by "
                             "the area ratio da/dA = |J F_d^-T N| to give the flux per unit "
                             "undeformed area, with F_d the deformation gradient, J its "
                             "determinant and N the outward unit normal of the undeformed "
@@ -797,7 +798,7 @@ void
 NeumannBC::initialSetup(Problem & problem)
 {
   IntegratedBC::initialSetup(problem);
-  _q.setup(problem, _params, "flux", name());
+  _q.setup(problem, _params, "inflow", name());
   _F = deformation::propertyId(problem, _params, name());
 }
 
@@ -824,7 +825,7 @@ RobinBC::validParams()
       "Transfer, or film, coefficient h_t, in W/(m^2 K) for heat transfer: a constant, a "
       "registered function, or an expression of the fields, their gradients, x, y, z and t. It "
       "must not be negative, and a positive h_t drives u towards 'ambient_value'. Default 0, "
-      "which leaves the prescribed inflow 'flux' alone, as in a Neumann condition.");
+      "which leaves the prescribed inflow 'inflow' alone, as in a Neumann condition.");
   p.setRange("transfer_coefficient", ParameterRange::NonNegative);
   p.addOptional("ambient_value",
                 ParameterKind::Function,
@@ -835,7 +836,7 @@ RobinBC::validParams()
                 "does not follow the initial condition, so give it with every "
                 "'transfer_coefficient'.");
   p.addOptional(
-      "flux",
+      "inflow",
       ParameterKind::Function,
       0.0,
       "Prescribed inflow q_0, added to the transfer term, with the sign of the Neumann "
@@ -843,7 +844,7 @@ RobinBC::validParams()
       "an expression of the fields, their gradients, x, y, z and t. Default 0, no prescribed "
       "inflow.");
   deformation::addParameter(p,
-                            "the flux is per unit deformed area, and the code multiplies it by "
+                            "the inflow is per unit deformed area, and the code multiplies it by "
                             "the area ratio da/dA = |J F_d^-T N| to give the flux per unit "
                             "undeformed area, with F_d the deformation gradient, J its "
                             "determinant and N the outward unit normal of the undeformed "
@@ -859,7 +860,7 @@ RobinBC::initialSetup(Problem & problem)
   IntegratedBC::initialSetup(problem);
   _h.setup(problem, _params, "transfer_coefficient", name());
   _uinf.setup(problem, _params, "ambient_value", name());
-  _q.setup(problem, _params, "flux", name());
+  _q.setup(problem, _params, "inflow", name());
   _F = deformation::propertyId(problem, _params, name());
 }
 

@@ -2,15 +2,14 @@
 //
 // The linear and the nonlinear solves of a problem with PETSc, the same for a serial problem and a
 // distributed one: both number their unknowns in the global numbering of Parallel::globalRows.
-#include "dualmesh/base/Console.h"
 #include "dualmesh/base/Problem.h"
+#include "dualmesh/core/Console.h"
 #include "dualmesh/linalg/Communicator.h"
 #include "dualmesh/linalg/LinearSolverChoice.h"
 #include "dualmesh/linalg/PetscSolver.h"
 
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -239,7 +238,7 @@ forEachLinearAttempt(const Problem & problem,
     petsc::Settings settings =
         attemptSettings(problem, attempt, A, rows, row_factor, user.linear, schur);
     settings.relative_tolerance = o.linear_tolerance;
-    settings.max_iterations = must_converge ? 5000 : 500;
+    settings.maximum_iterations = must_converge ? 5000 : 500;
     const std::string failure = solve(attempt, settings, must_converge);
     if (failure.empty())
       return;
@@ -248,8 +247,8 @@ forEachLinearAttempt(const Problem & problem,
                                "). Choose another solver with PETSc_options, for example a "
                                "direct one: '-ksp_type preonly -pc_type lu'.");
     if (o.verbose && par.isRoot())
-      std::cout << "  the linear solve (" << settings.options << ") did not converge (" << failure
-                << "); trying the next solver\n";
+      console::note("The linear solve (" + settings.options + ") did not converge (" + failure +
+                    "), so the next solver takes the system.");
   }
 }
 
@@ -267,7 +266,7 @@ Problem::vectorEquations() const
     return v;
   };
   for (const auto & k : _kernels)
-    for (const char * list : {"velocities", "velocity", "displacements"})
+    for (const char * list : {"velocity", "displacement"})
     {
       if (!k->parameters().has(list) ||
           k->parameters().all().at(list).kind != ParameterKind::StringList)
@@ -320,7 +319,7 @@ Problem::linearSolve(const SparseMatrix & A,
       *this,
       rows,
       o,
-      user_choice(o.petsc_options),
+      user_choice(o.PETSc_options),
       [&](Vector & row_factor) -> const SparseMatrix &
       {
         row_factor = unscaled;
@@ -358,8 +357,8 @@ Problem::solveSteady(const SolverOptions & options)
   if (options.nonlinear_solver != "linear" && _flow->atRest(*this))
   {
     if (options.verbose && parallel().isRoot())
-      std::cout << "  The flow is at rest: Newton's method starts from the Stokes solution, the "
-                   "same problem without the inertia.\n";
+      console::note("The flow is at rest, so Newton's method starts from the Stokes solution, the "
+                    "same problem without the inertia.");
     const Vector at_rest = _U;
     AssemblyOptions stokes = base;
     stokes.inertia = 0.0;
@@ -368,9 +367,9 @@ Problem::solveSteady(const SolverOptions & options)
     // The Schur complement of a Stokes problem is spectrally equivalent to the pressure mass
     // matrix, so pressure_mass is its Schur approximation.  pcd and lsc approximate the
     // convection that the Stokes problem does not have.
-    const user_options_parts user = user_choice(options.petsc_options);
+    const user_options_parts user = user_choice(options.PETSc_options);
     if (user.split.Schur && *user.split.Schur != SchurApproximation::PressureMass)
-      quiet.petsc_options = user.linear + " " + user.nonlinear + " -dualmesh_schur pressure_mass";
+      quiet.PETSc_options = user.linear + " " + user.nonlinear + " -dualmesh_schur pressure_mass";
     start = nonlinearSolve(quiet, stokes, nullptr);
     if (!start.converged)
       _U = at_rest;
@@ -402,10 +401,10 @@ namespace
 void
 checkNonlinearOptions(const SolverOptions & o)
 {
-  if (o.nonlinear_solver != "newton" && o.nonlinear_solver != "picard" &&
+  if (o.nonlinear_solver != "Newton" && o.nonlinear_solver != "Picard" &&
       o.nonlinear_solver != "linear")
-    throw InputError("Unknown nonlinear solver '" + o.nonlinear_solver +
-                     "' (use newton, picard, or linear).");
+    throw InputError("Unknown nonlinear_solver '" + o.nonlinear_solver +
+                     "' (use Newton, Picard or linear).");
   if (o.line_search != "automatic" && o.line_search != "none" && o.line_search != "backtracking")
     throw InputError("Unknown line_search '" + o.line_search +
                      "' (use automatic, none or backtracking).");
@@ -553,8 +552,8 @@ Problem::NonlinearSolve::NonlinearSolve(Problem & problem,
                                         const OldResidual * steady_old,
                                         SolveResult & result)
     : _p(problem), _o(o), _base(base), _steady_old(steady_old), _par(problem.parallel()),
-      _picard(o.nonlinear_solver == "picard"), _linear(o.nonlinear_solver == "linear"),
-      _line_search(lineSearch(problem, o)), _user(user_choice(o.petsc_options)),
+      _picard(o.nonlinear_solver == "Picard"), _linear(o.nonlinear_solver == "linear"),
+      _line_search(lineSearch(problem, o)), _user(user_choice(o.PETSc_options)),
       _scales(static_cast<std::size_t>(problem.numVariables()), 0.0),
       _equation_of(problem.vectorEquations()), _result(result)
 {
@@ -568,7 +567,7 @@ Problem::NonlinearSolve::lineSearch(const Problem & problem, const SolverOptions
   for (const auto & k : problem._kernels)
     if (const auto * advection = dynamic_cast<const AdvectiveKernel *>(k.get()))
       needed = needed || advection->needsLineSearch();
-  return o.nonlinear_solver == "newton" &&
+  return o.nonlinear_solver == "Newton" &&
          (o.line_search == "backtracking" || (o.line_search == "automatic" && needed));
 }
 
@@ -624,11 +623,13 @@ Problem::NonlinearSolve::attempt(double lf, int step_index)
   _p._linear_dt = _base.include_time_kernels ? _base.dt : 0.0;
   _p._linear_theta = _base.include_steady_terms ? _base.theta : 0.0;
   _a = AttemptState{};
+  // The data of an enclosed flow are checked once in each solve, at its first residual.
+  _p._flow->beginSolve();
   _a.lf = lf;
   _a.step_index = step_index;
   _a.print = _o.verbose && _par.isRoot();
   if (_a.print)
-    console::nonlinearHeader(_o.nonlinear_solver == "newton"
+    console::nonlinearHeader(_o.nonlinear_solver == "Newton"
                                  ? "Newton"
                                  : (_picard ? "Picard iteration" : "linear solve"),
                              step_index,
@@ -714,7 +715,7 @@ Problem::NonlinearSolve::failureMessage(const Outcome & last, bool continuation,
   else if (last.line_search_failed)
     os << "dualmesh: the nonlinear solve stopped: the line search found no step length, "
           "down to 2^-"
-       << _o.max_line_search_steps << " of the Newton step, that lowers the residual." << ramped
+       << _o.maximum_line_search_steps << " of the Newton step, that lowers the residual." << ramped
        << " A property with a kink, a singular Jacobian or a problem without a solution "
           "causes this. Check the data, or use nonlinear_solver 'Picard'.";
   else if (last.not_linear)
@@ -729,7 +730,7 @@ Problem::NonlinearSolve::failureMessage(const Outcome & last, bool continuation,
           "mesh), or a property or its derivative is not finite at the current solution "
           "(for example log(0), 1/0, or x^p with p < 1 at x = 0).";
   else
-    os << "dualmesh: nonlinear solve did not converge within " << _o.max_iterations
+    os << "dualmesh: nonlinear solve did not converge within " << _o.maximum_iterations
        << " iterations." << ramped;
   return os.str();
 }
@@ -773,6 +774,8 @@ Problem::NonlinearSolve::residualAt(const Vector & U, Vector & R, SparseMatrix *
   _p._last_residual = R;
   _p._last_folded_residual = folded;
   R = std::move(folded);
+  // The remainder that the data of an enclosed flow leave in its mass equations (FlowSystem).
+  _p._flow->balanceEnclosedFlux(_p, R);
   _p.dirichletRows(R, J);
   const std::vector<char> fixed = _p.constrainedDofs();
   for (Index d = 0; d < _reference.size(); ++d)
@@ -959,7 +962,6 @@ Problem::NonlinearSolve::iterationTest(int it, int linear_total, double & norm)
     _a.out.r0 = rn;
     _a.first_sizes = sizes;
     _a.first_growth = relativeToFirst(norms);
-    _p._flow->notePressureLevelFlux(_p);
   }
   // A residual a million times the first is a diverged iteration: stop before the iterates
   // grow into a matrix that the linear solver cannot factorise.  It is measured against the
@@ -991,7 +993,7 @@ Problem::NonlinearSolve::iterationTest(int it, int linear_total, double & norm)
     _a.out.not_linear = true;
     return petsc::IterationStatus::diverged;
   }
-  if (k >= _o.max_iterations)
+  if (k >= _o.maximum_iterations)
     return petsc::IterationStatus::diverged;
   return petsc::IterationStatus::iterate;
 }
@@ -1086,9 +1088,9 @@ Problem::NonlinearSolve::newtonSolve(const petsc::NonlinearProblem & problem,
   _a.solver_current = true;
   _a.schur_approximation = choice.Schur_approximation;
   petsc::NonlinearSettings nonlinear;
-  nonlinear.max_iterations = _linear ? 1 : std::max(0, _o.max_iterations - _a.steps_before);
+  nonlinear.maximum_iterations = _linear ? 1 : std::max(0, _o.maximum_iterations - _a.steps_before);
   nonlinear.line_search = _line_search;
-  nonlinear.max_line_search_steps = _o.max_line_search_steps;
+  nonlinear.maximum_line_search_steps = _o.maximum_line_search_steps;
   nonlinear.relaxation = _o.relaxation;
   // The automatic iterative solvers take the tolerance of Eisenstat and Walker, which
   // follows the decrease of the residual.  A direct solve, a solver of the user and a

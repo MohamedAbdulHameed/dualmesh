@@ -60,7 +60,7 @@ resolveVelocities(Problem & problem, const std::vector<std::string> & names, int
     throw InputError("Flow on a surface or a curve in space (a mesh of lower dimension than its "
                      "space) is not available.");
   if (static_cast<int>(names.size()) != dim)
-    throw InputError("'velocities' needs one variable name per dimension (" + std::to_string(dim) +
+    throw InputError("'velocity' needs one variable name per dimension (" + std::to_string(dim) +
                      ").");
   std::vector<int> out;
   for (const auto & n : names)
@@ -68,7 +68,7 @@ resolveVelocities(Problem & problem, const std::vector<std::string> & names, int
   return out;
 }
 
-/// The component of the momentum equation of @p variable: its place in 'velocities'.
+/// The component of the momentum equation of @p variable: its place in 'velocity'.
 int
 componentOf(const std::string & owner,
             const std::string & variable,
@@ -91,7 +91,7 @@ componentOf(const std::string & owner,
 void
 addVelocitiesParam(InputParameters & p)
 {
-  p.addRequired("velocities",
+  p.addRequired("velocity",
                 ParameterKind::StringList,
                 "Names of the velocity variables, exactly one per mesh dimension and in "
                 "coordinate order (x, y, then z). The place of 'variable' in this list fixes the "
@@ -166,7 +166,7 @@ public:
                   "depends on the shear rate. Default 1, for a problem written in dimensionless "
                   "form.");
     p.setRange("dynamic_viscosity", ParameterRange::Positive);
-    p.addOptional("form",
+    p.addOptional("viscous_form",
                   ParameterKind::String,
                   std::string("stress"),
                   "The form of the viscous flux. 'stress' takes F = -mu (grad v_i + dv/dx_i), "
@@ -181,18 +181,18 @@ public:
     return p;
   }
   explicit ViscousStress(const InputParameters & p)
-      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocities")))
+      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocity")))
   {
-    const std::string form = p.getString("form");
+    const std::string form = p.getString("viscous_form");
     if (form != "stress" && form != "laplacian")
-      throw InputError("'" + name() + "': form is stress or laplacian, not '" + form + "'.");
+      throw InputError("'" + name() + "': viscous_form is stress or laplacian, not '" + form +
+                       "'.");
     _laplacian = form == "laplacian";
   }
   void initialSetup(Problem & problem) override
   {
     Kernel::initialSetup(problem);
-    _v =
-        resolveVelocities(problem, _params.getStringList("velocities"), problem.mesh().dimension());
+    _v = resolveVelocities(problem, _params.getStringList("velocity"), problem.mesh().dimension());
     _mu = getFunction(problem, "dynamic_viscosity");
     _hoop = momentumHoopFactor(problem, _component);
   }
@@ -271,27 +271,26 @@ public:
                   "parameter of the other objects. A rule with more points locks the velocity "
                   "field. Default midpoint, the one-point rule that the penalty formulation "
                   "requires.");
-    p.addOptional("reduced_integration",
-                  ParameterKind::Boolean,
-                  true,
-                  "Selective reduced integration: evaluate the velocity, its gradients and so the "
-                  "divergence, with its hoop term in axisymmetric and spherical coordinates, at "
-                  "the centroid of the element, while the rule named by 'quadrature' integrates "
-                  "the term. "
-                  "Default true, unlike the other objects, because turning it off locks the "
+    p.addOptional("integration",
+                  ParameterKind::String,
+                  std::string("reduced"),
+                  "Integration of the velocity, its gradients and so the divergence: full or "
+                  "reduced. Reduced evaluates them, with the hoop term of the divergence in "
+                  "axisymmetric and spherical coordinates, at the centroid of the element, while "
+                  "the rule named by 'quadrature' integrates the term. "
+                  "Default reduced, unlike the other objects, because full integration locks the "
                   "incompressibility constraint.");
     return p;
   }
   explicit PenaltyIncompressibility(const InputParameters & p)
-      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocities"))),
+      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocity"))),
         _gamma(p.getReal("penalty_parameter"))
   {
   }
   void initialSetup(Problem & problem) override
   {
     Kernel::initialSetup(problem);
-    _v =
-        resolveVelocities(problem, _params.getStringList("velocities"), problem.mesh().dimension());
+    _v = resolveVelocities(problem, _params.getStringList("velocity"), problem.mesh().dimension());
     _coord = problem.coordinateSystem();
     _hoop = momentumHoopFactor(problem, _component);
   }
@@ -374,7 +373,7 @@ public:
     return p;
   }
   explicit BoussinesqBuoyancy(const InputParameters & p)
-      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocities"))),
+      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocity"))),
         _t0(p.getReal("reference_temperature"))
   {
   }
@@ -557,7 +556,7 @@ public:
     return p;
   }
   explicit PressureGradient(const InputParameters & p)
-      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocities")))
+      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocity")))
   {
   }
   void initialSetup(Problem & problem) override
@@ -634,7 +633,7 @@ public:
     // checkerboard of Q1-Q1).  A balance tested with the functions of a velocity component holds
     // no pressure to stabilize: the divergence that the start of a flow without a pressure
     // removes (projectInitialVelocity).
-    const auto velocities = _params.getStringList("velocities");
+    const auto velocities = _params.getStringList("velocity");
     const bool taylor_hood =
         problem.hasMixedOrder() && problem.variable(variable()).order == VariableOrder::First &&
         problem.variable(problem.variableIndex(velocities[0])).order != VariableOrder::First;
@@ -719,13 +718,13 @@ public:
     return p;
   }
   explicit MomentumStabilization(const InputParameters & p)
-      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocities")))
+      : Kernel(p), _component(componentOf(name(), variableName(), p.getStringList("velocity")))
   {
   }
   void initialSetup(Problem & problem) override
   {
     Kernel::initialSetup(problem);
-    _r.setup(problem, name(), _params.getStringList("velocities"), true);
+    _r.setup(problem, name(), _params.getStringList("velocity"), true);
   }
   bool threadSafe() const override { return Kernel::threadSafe() && _r.threadSafe(); }
   bool hasFlux() const override { return true; }
@@ -770,8 +769,7 @@ public:
   void initialSetup(Problem & problem) override
   {
     IntegratedBC::initialSetup(problem);
-    _v =
-        resolveVelocities(problem, _params.getStringList("velocities"), problem.mesh().dimension());
+    _v = resolveVelocities(problem, _params.getStringList("velocity"), problem.mesh().dimension());
   }
   ADReal computeBoundaryFlux(const QpContext & ctx) const override
   {
@@ -811,8 +809,7 @@ public:
   void initialSetup(Problem & problem) override
   {
     Property::initialSetup(problem);
-    _v =
-        resolveVelocities(problem, _params.getStringList("velocities"), problem.mesh().dimension());
+    _v = resolveVelocities(problem, _params.getStringList("velocity"), problem.mesh().dimension());
     _coord = problem.coordinateSystem();
   }
   void declareProperties(PropertyRegistry & r) override { _pressure = r.declare("pressure", 1); }

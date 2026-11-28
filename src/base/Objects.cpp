@@ -96,15 +96,26 @@ ResidualObject::addIntegrationParams(InputParameters & p)
                 "one point per direction more than the polynomial order of the mesh, two on a "
                 "linear mesh and three on a quadratic one, which integrates the product of two "
                 "shape functions exactly on an undistorted element.");
-  p.addOptional("reduced_integration",
-                ParameterKind::Boolean,
-                false,
-                "Selective reduced integration: evaluate the solution and its gradients at the "
-                "centroid of the element, while the rule named by 'quadrature' integrates the "
-                "term and the geometry. Turn it on only for the transverse shear terms of a thin "
-                "beam or plate and for the penalty term of an incompressible flow, where it "
+  p.addOptional("integration",
+                ParameterKind::String,
+                std::string("full"),
+                "Integration of the solution and its gradients: full or reduced. Reduced is "
+                "selective reduced integration, which evaluates the solution and its gradients at "
+                "the centroid of the element, while the rule named by 'quadrature' integrates the "
+                "term and the geometry. Choose reduced only for the transverse shear terms of a "
+                "thin beam or plate and for the penalty term of an incompressible flow, where it "
                 "removes locking. On a bending or diffusion term it lowers the accuracy. Default "
-                "false, full integration, which keeps the accuracy of every other term.");
+                "full, which keeps the accuracy of every other term.");
+}
+
+bool
+ResidualObject::reducedIntegration() const
+{
+  const std::string integration = _params.getString("integration");
+  if (integration != "full" && integration != "reduced")
+    throw InputError("'" + _name + "': unknown integration '" + integration +
+                     "'. Use full or reduced.");
+  return integration == "reduced";
 }
 
 bool
@@ -122,8 +133,7 @@ ResidualObject::ResidualObject(const InputParameters & params) : Object(params)
   _var_name = params.getString("variable");
   // A nodal condition or load has no integral, and so no quadrature rule.
   if (params.has("quadrature"))
-    _quad = QuadratureSpec::parse(params.getString("quadrature"),
-                                  params.getBool("reduced_integration"));
+    _quad = QuadratureSpec::parse(params.getString("quadrature"), reducedIntegration());
 }
 
 void
@@ -211,7 +221,9 @@ IntegratedBC::validParams()
 
 IntegratedBC::IntegratedBC(const InputParameters & params) : ResidualObject(params)
 {
-  _boundaries = params.getStringList("boundary");
+  // A two-sided condition names its sides 'primary' and 'secondary' in place of 'boundary'.
+  if (params.has("boundary"))
+    _boundaries = params.getStringList("boundary");
 }
 
 void
@@ -227,9 +239,13 @@ InputParameters
 InterfaceBC::validParams()
 {
   InputParameters p = IntegratedBC::validParams();
-  p.addRequired("secondary_boundary",
+  p.remove("boundary");
+  p.addRequired("primary",
                 ParameterKind::StringList,
-                "Side sets on the other side of the gap. Every integration point of 'boundary' "
+                "Side sets of the primary side of the gap, where the condition is integrated.");
+  p.addRequired("secondary",
+                ParameterKind::StringList,
+                "Side sets on the other side of the gap. Every integration point of 'primary' "
                 "is paired with the closest point of these side sets.");
   p.addOptional("secondary_variable",
                 ParameterKind::String,
@@ -241,7 +257,8 @@ InterfaceBC::validParams()
 
 InterfaceBC::InterfaceBC(const InputParameters & params) : IntegratedBC(params)
 {
-  _secondary = params.getStringList("secondary_boundary");
+  _boundaries = params.getStringList("primary");
+  _secondary = params.getStringList("secondary");
 }
 
 void
@@ -299,8 +316,8 @@ NodalLoad::validParams()
   InputParameters p = ResidualObject::validParams();
   p.setClassDescription(
       "Concentrated source at nodes, such as a point force or a point heat source. Every node "
-      "it acts on receives the full 'value' as a source of its equation.");
-  p.addRequired("value",
+      "it acts on receives the full 'source' as a source of its equation.");
+  p.addRequired("source",
                 ParameterKind::Function,
                 "Magnitude of the concentrated source, in the units conjugate to the variable: "
                 "a force in N for a displacement, a heat rate in W for a temperature. It is a "
@@ -330,7 +347,7 @@ void
 NodalLoad::initialSetup(Problem & problem)
 {
   ResidualObject::initialSetup(problem);
-  _value = getFunction(problem, "value");
+  _value = getFunction(problem, "source");
   const auto boundaries = _params.getStringList("boundary");
   const auto pts = _params.getRealList("points");
   if (boundaries.empty() && pts.empty())
@@ -437,6 +454,8 @@ Property::setupPropertyFactors(const PropertyRegistry & registry)
   _property_factors.clear();
   for (const auto & [property, factor] : _params.getRealMap("property_factors"))
   {
+    if (appliesFactorItself(property))
+      continue;
     if (!registry.has(property))
       throw InputError("'" + name() + "': cannot scale '" + property +
                        "', which no property object declares.");

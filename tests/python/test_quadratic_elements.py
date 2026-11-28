@@ -94,8 +94,8 @@ def test_the_serendipity_elements_are_refused_by_the_dual_mesh_method_only():
         element_type="Quad8",
     )
     with pytest.raises(ValueError, match="no interior node.*method='FEM'"):
-        dualmesh.Problem(mesh, method="DMCDM")
-    dualmesh.Problem(mesh, method="FEM")
+        dualmesh.engine.Problem(mesh, method="DMCDM")
+    dualmesh.engine.Problem(mesh, method="FEM")
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +112,7 @@ def test_linear_field_is_exact_in_two_dimensions(element_type, method):
     def exact(x, y, z, t):
         return 1.0 + 2.0 * x - 3.0 * y
 
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_boundary_condition(
@@ -136,7 +136,7 @@ def test_linear_field_is_exact_in_three_dimensions(element_type, method):
     def exact(x, y, z, t):
         return 1.0 + 2.0 * x - 3.0 * y + 0.5 * z
 
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_boundary_condition(
@@ -168,13 +168,13 @@ def Poisson_error(num_elements, element_type, method, quadrature="automatic", di
         element_type=element_type,
         diagonal=diagonal,
     )
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u", quadrature=quadrature)
     problem.add_kernel(
         "body_force",
         variable="u",
-        value=lambda x, y, z, t: (
+        source=lambda x, y, z, t: (
             2.0 * numpy.pi**2 * numpy.sin(numpy.pi * x) * numpy.sin(numpy.pi * y)
         ),
         quadrature=quadrature,
@@ -268,13 +268,13 @@ def test_one_dimensional_dual_mesh_on_quadratic_elements_equals_the_refined_line
         mesh = dualmesh.generate_line_mesh(
             start=0.0, end=1.0, num_elements=num_elements, element_type=element_type
         )
-        problem = dualmesh.Problem(mesh, method="dmcdm")
+        problem = dualmesh.engine.Problem(mesh, method="dmcdm")
         problem.add_variable("u")
         problem.add_kernel("diffusion", variable="u", quadrature="gauss8")
         problem.add_kernel(
             "body_force",
             variable="u",
-            value=lambda x, y, z, t: numpy.pi**2 * numpy.sin(numpy.pi * x),
+            source=lambda x, y, z, t: numpy.pi**2 * numpy.sin(numpy.pi * x),
             quadrature="gauss8",
         )
         problem.add_boundary_condition(
@@ -311,10 +311,10 @@ def test_FEM_refuses_to_lump_where_a_corner_shape_function_integrates_to_zero_or
         mesh = distorted_cube(1, element_type)
     else:
         mesh = distorted_square(2, element_type)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
-    problem.add_kernel("body_force", variable="u", value=1.0, quadrature=quadrature)
+    problem.add_kernel("body_force", variable="u", source=1.0, quadrature=quadrature)
     problem.add_boundary_condition("Dirichlet", mesh.sideset_names(), variable="u", value=0.0)
     with pytest.raises(InputError, match="zero or negative at the corners"):
         problem.solve()
@@ -325,10 +325,10 @@ def test_FEM_lumps_on_Edge3_where_every_shape_function_integrates_to_a_positive_
     integrate to 1/6, 2/3 and 1/6 of the length, so the lumped constant source equals the
     consistent one and the nodal values stay exact."""
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=4, element_type="Edge3")
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
-    problem.add_kernel("body_force", variable="u", value=2.0, quadrature="nodal")
+    problem.add_kernel("body_force", variable="u", source=2.0, quadrature="nodal")
     problem.add_boundary_condition("Dirichlet", ["left", "right"], variable="u", value=0.0)
     problem.solve()
     x = problem.node_coordinates()[:, 0]
@@ -354,7 +354,7 @@ def test_curved_boundaries_are_resolved_to_fourth_order(element_type):
             num_angular_elements=num_elements,
             element_type=etype,
         )
-        problem = dualmesh.Problem(mesh)
+        problem = dualmesh.engine.Problem(mesh)
         problem.add_variable("u")
         problem.set_values("u", numpy.ones(len(problem.node_coordinates())))
         return abs(problem.integrate("u") - exact_area)
@@ -393,10 +393,10 @@ def test_a_quadratic_solution_is_reproduced_exactly(element_type, method):
     def exact(x, y, z=0.0, t=0.0):
         return 1.0 + x - 2.0 * y + 3.0 * x**2 - x * y + y**2
 
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
-    problem.add_kernel("body_force", variable="u", value=-8.0)
+    problem.add_kernel("body_force", variable="u", source=-8.0)
     problem.add_boundary_condition(
         "Dirichlet",
         mesh.sideset_names(),
@@ -418,8 +418,8 @@ def test_too_many_variables_for_the_derivative_budget_is_reported_clearly():
     say which element is responsible and how to raise the limit, not fail
     obscurely later."""
     mesh = distorted_cube(num_elements=1, element_type="Hex27")
-    problem = dualmesh.Problem(mesh)
-    for name in ("disp_x", "disp_y", "temperature"):
+    problem = dualmesh.engine.Problem(mesh)
+    for name in ("displacement_x", "displacement_y", "temperature"):
         problem.add_variable(name)
     with pytest.raises(Exception, match="Hex27.*DUALMESH_MAX_AD_DERIVATIVES"):
         problem.add_variable("pressure")

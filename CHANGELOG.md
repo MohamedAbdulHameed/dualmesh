@@ -8,13 +8,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A truss and a shell have inertia: $\rho A$ for the displacements of a
+  truss, with $\rho$ the density and $A$ the area of its section, and $\rho h$
+  for the displacements and $\rho h^3/12$ for the three rotations of a shell,
+  with $h$ its thickness. The rotary inertia of a shell is the same about
+  every axis, so it does not depend on how the shell lies in space. Both take
+  transient runs with inertia, eigenvalue studies and Rayleigh mass damping.
+- The hoop component of a tensor in axisymmetric coordinates, the direction
+  around the axis, takes the suffix `thetatheta`, as in `stress_thetatheta`.
+- An option of `PETSc_options` that no solver of a solve reads is refused by
+  name, since it changed nothing, and a transient run refuses it after its
+  first step.
 - **The input.** A simulation is described as data: the mesh, the method, the
   physics, the properties, models of your own, the initial and boundary
   conditions, gravity, the time span or an eigenvalue study, the mesh
   adaptivity, the postprocessors, the output and the solver settings. You write
-  it in Python with `dualmesh.problem`, or as a case file in YAML or TOML that
-  `dualmesh run case.yaml` solves and `dualmesh.problem.from_file` reads. All
-  three build the same tree and pass the same checks. A quantity is a text
+  it in Python with `dualmesh.Problem`, or as a case file in YAML or TOML that
+  `dualmesh run case.yaml` solves and `dualmesh.Problem("case.yaml")` reads.
+  All three build the same tree and pass the same checks. A quantity is a text
   with its unit, such as `"45 W/(m*K)"`, which the input converts to SI units
   and checks against the dimension of its key. Fields, properties and boundary
   quantities take standard names with fixed units
@@ -439,6 +450,148 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **One format for the terminal output.** Every report is a run of titled
+  sections: a header with the method, the unknowns, the mesh and the
+  processes and threads of the run, the summary of the solve with the wall
+  time in s, and the results, the post-processors at the end with their units
+  and the files written. Units sit in the column headers or beside the
+  values. A physical value has 6 significant digits, and a residual reduction
+  or a step change 2, with its exponent. The full report shows the input as
+  it was written, with every default marked `(default)`, where it listed the
+  objects of the engine. A transient run prints one row per step in place of
+  a Newton table per step. A note is a sentence on the output that starts
+  with `note:`. An input whose result would be wrong is refused with an
+  error that gives the reason. `print()` of the statistics of a
+  solve gives its report. Every study reports at the level `summary` by
+  default, the engine's studies included.
+- The method is given once, by the `method` section. A physics or a model
+  entry takes no `method` key.
+- A property outside the vocabulary declares the SI unit of its dimension,
+  such as `mol/m^3`, since a bare number is an SI value. A value in another
+  unit is written with its unit.
+- **One vocabulary.** Every quantity, field and option has one name, that of
+  `standard_names.toml`, in case files, the Python API, conditions,
+  post-processors, output fields and object parameters. Among the renames:
+  `Young_modulus`, `Poisson_ratio`, `specific_heat_capacity`,
+  `volumetric_heat_source`, `body_force_density`, the fields
+  `displacement_x` and `section_rotation_x`, `kinematics` (`small`,
+  `finite`, `von_Karman`) for `large_deformation` and `von_karman`,
+  `strain_energy` for `elasticity`, `integration` (`full`, `reduced`) for
+  `reduced_integration`, `coordinate_system`, `time_step`, `time_scheme`,
+  `step_control`, `target_iterations`, `maximum_iterations`,
+  `PETSc_options`, `count` for the modes of a study, `cohesive_strength` and
+  `fracture_energy`, `primary` and `secondary` for the two sides of an
+  interface, `inflow` for the prescribed flux of a Neumann or Robin
+  condition, and `source` for the value of a source term. Beams and plates
+  name their section quantities by their own units (`line_load` in N/m,
+  `surface_load` in N/m^2). The old names are removed. `standard_names.toml`
+  gains an `[options]` table with the choices of every option.
+- **The Courant step control is refused** without a flow advanced by the
+  projection time integration, the only integrator that has a Courant number.
+- **The input covers the solid mechanics of the engine.** The options of
+  `solid_mechanics` take the structural and member formulations with `theory`,
+  `beam_formulation`, `thickness`, `cross_section` and `orientation`, and the
+  `von_Karman` kinematics. The properties take orthotropic and anisotropic
+  elasticity, plasticity with back stresses and Hill's equivalent stress,
+  creep, viscoelasticity, phase-field fracture, Rayleigh damping, the
+  `body_force_density` of a solid, and the section stiffnesses and
+  foundations of structures. A new `loads` section holds `line_load`,
+  `axial_line_load`, `surface_load`, `in_plane_load` and `axial_force`. The
+  boundary condition `fixed: true` clamps a boundary, and the initial
+  condition `displacement_rate` starts a motion.
+- **A transient solid has inertia** unless its option `inertia` is
+  `neglected`, for a quasi-static run. Before, any density in a transient run
+  turned the inertia on, so a solid beside transient heat conduction was
+  dynamic with no way to make it quasi-static.
+- **A plastic or creeping solid at finite strain** takes the rotated
+  small-strain update. The input refused it before.
+- **Creep needs a temperature only when its rate reads one.** Before, every
+  creeping solid needed a temperature field or number.
+- **`pi` is a name of the formula language** of the input, as it is in the
+  engine.
+- **The section `interfaces`** joins two boundaries, the sides `primary` and
+  `secondary`, by `contact`, `cohesive_zone`, `gap_heat_transfer` or
+  `periodic`, in case files and through `problem.interfaces`.
+- **`loads.point_loads`** gives a `force`, the `moment_y` of a beam or a
+  `heat_flow` at a node of the mesh.
+- **The boundary conditions of a solid** take `total_force`,
+  `normal_displacement`, a rigid rotation `angle` and a `torque`, with their
+  `center` and `axis`.
+- **New standard names** `force`, `moment`, `heat_flow`, `primary_emissivity`
+  and `secondary_emissivity`.
+- **A Young modulus and a Poisson ratio of one constant** reach the engine as
+  numbers, and only moduli that vary by block or as a formula become property
+  objects. Hill's equivalent stress, a cohesive zone and a roller refuse
+  moduli that vary.
+- **The section `functions`** defines functions of your own by their head,
+  formula and SI unit, as `k(T): {formula: 15 + 0.01*T, unit: W/(m*K)}`. Any
+  formula of the tree calls them by name, and the unit of each call is
+  checked.
+- **The studies `buckling` and `sensitivities`.** `buckling` gives the load
+  factors about the steady solve. `sensitivities` gives the adjoint
+  derivatives of an `integral` post-processor with respect to constant
+  properties. A problem takes one study section.
+- **More study and solver settings in the input.** `eigenvalues` takes
+  `relative_tolerance`. `time` takes `time_scheme`, `spectral_radius` and
+  `maximum_steps`. `step_control` takes the step bounds, the growth and
+  cutback factors, `maximum_rejected_steps` and `iteration_window`. `solver`
+  takes `nonlinear_solver`, `maximum_iterations`, `line_search`,
+  `maximum_line_search_steps`, `relaxation`, `linear_tolerance` and
+  `error_on_divergence`.
+- **More physics options in the input.** `fluid_dynamics` takes
+  `penalty_parameter`, `viscous_form`, `time_integration` and `time_order`, so
+  `step_control: {by: Courant}` runs from a case file. `heat_conduction` takes
+  `advection_scheme`.
+- **`dualmesh.Problem` is the input.** `Problem(tree)` takes a dict of
+  sections, `Problem(path)` reads a YAML or TOML case file, and `Problem()`
+  starts from nothing. Each call has the name of its section: `mesh` and
+  `method` are new, and `model` and `postprocessor` are now `models` and
+  `postprocessors`. A call that needs the mesh before the mesh is given is
+  refused by its name.
+- **The engine class is `dualmesh.engine.Problem`,** the developer layer that
+  the input lowers onto. It, `SolveResult` and `SensitivityResult` are no
+  longer top-level exports.
+- **Generated meshes take `order: 2`** for the quadratic Lagrange cells
+  (Edge3, Tri6, Quad9, Tet10, Hex27).
+- **The `flow` post-processor of a fluid** gives its `traction`, the drag and
+  lift on a boundary, and `velocity`, the volume flow through it. `boundary`
+  takes a list of boundaries, and a node they share counts once.
+- **The `integral` post-processor takes `boundary`,** with a number or a
+  formula of the fields as its integrand, such as `1` for the area.
+- **`body_force_density` is a property of `fluid_dynamics`,** beside the
+  weight under gravity.
+- **A `boundary_conditions` entry with `point`** holds the value of a field
+  at a node, such as the pressure level of an enclosed flow.
+- **The results hold `statistics`:** whether the solve converged, the Newton
+  and linear iterations, the time steps, the rejected steps, the step history
+  and the start correction of a projection run.
+- **A transient run needs the initial value of each field it integrates in
+  time:** the temperature, the displacement and displacement_rate of a solid
+  with inertia, the velocity of a flow, the unknown of a model with a storage
+  and the `initial` of each state. A transient truss or shell takes
+  `inertia: neglected`.
+- **A steady temperature starts Newton's method** from the mean of the
+  constant boundary and ambient temperatures, where it started from
+  293.15 K. Every other field starts from 0.
+- **A beam without `theory` is Timoshenko,** which includes the shear.
+- **A contact needs its `friction_coefficient`,** and the penalty formulation
+  of a flow needs its `penalty_parameter`.
+- **Post-processors take one shape,** `{reduction: quantity, place}`.
+  `integral`, `average`, `maximum` and `minimum` take the domain, a `block`
+  or a `boundary`, and `value` takes a `point` or a `line`. The `line` kind
+  is now `{value: ..., line: {from, to, count}}`.
+- **A text given to a physics is a formula of the case-file language.** That
+  covers every text parameter of a physics or coupling and the right side of
+  every physics boundary condition. A bare number is an SI value that takes
+  the unit its term needs, a number in brackets such as `[250 MPa]` or
+  `[20 degC]` is converted to SI, and the unit of the result is checked
+  against the parameter. `exp(temperature)`, `sin(x)` and `temperature + x`
+  are refused. Where no expected unit fixes a dimension, a bare number that
+  no term constrains is a pure number. Object-level texts (`add_kernel`,
+  `add_property`, `add_function`) keep the C++ expression language in SI
+  numbers.
+- **In case files a bare number is the value in SI units**, as a value and
+  inside a formula. The flux of a model takes the unit its law gives.
 - **PETSc and MPI are required.** SNES, the nonlinear solver of PETSc, runs
   the iteration, and PETSc solves every linear system, in the same way on one
   process and on several. One nonlinear driver and one transient driver serve
@@ -705,6 +858,58 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `write_mesh` writes the blocks of a mesh, with their names, and its side
+  sets as the physical groups of Gmsh in a Gmsh 2.2 file (`.msh`), so
+  `read_mesh` gives the mesh back. A written mesh lost them. Another format,
+  which would lose the names of the groups, and a node set that is not the
+  nodes of a side set, are refused.
+- A velocity prescribed with a net flux through the boundary of an enclosed
+  incompressible flow is refused before the solve, since the problem has no
+  solution. The net flux is the integral of the data over the boundary. Data
+  with no net flux leave the mass equations a remainder of the order of the
+  error of their interpolation, which the solve spreads over them by the
+  weights of their nodes, as the start projection does. The solve put it at
+  the held pressure unknown, which gave the pressure a spike there.
+- The GMRES methods take the orthogonalization option by the name of PETSc
+  3.26, so PETSc prints no notice of a deprecated option.
+- The threaded assembly adds the residuals of its threads in a fixed order, so
+  a residual repeats to the last bit for a given thread count. The order of
+  atomic additions followed thread arrival, and the pressure-level check of a
+  Taylor-Hood flow failed on a loaded machine. Each thread zeroes its own
+  vector, and the vectors are added in parallel, row by row in a fixed order.
+  The right-hand sides of the projection and the error norms take the same
+  fixed parts.
+- The direct solve with MUMPS keeps each subtree of its elimination tree on
+  one thread (`ICNTL(48) = 0`), so two solves of one system with the same
+  number of threads agree to the last bit, and so do the Newton iterations of
+  two runs of one problem. The PETSc options set it otherwise when they name
+  `-mat_mumps_icntl_48`. A block of a field split that names MUMPS in its own
+  options takes them as given.
+- `eigenvalues.relative_tolerance` reaches the Arnoldi iteration, which took
+  its default before.
+- A problem without a method takes the same one in the checks of the input as
+  in the solve, whether its flow gives the formulation or leaves it out.
+- A number written as a YAML or Python number in a model is the bare number
+  of a formula, as the same number in quotes is.
+- `to_YAML` and `to_TOML` keep the place of the output, as they keep those of
+  the mesh and the tables.
+- A misspelled condition of several constants (`convektion`) or a wrong
+  constant of `convection` or `radiation` is refused at its key with the
+  closest name, and so is a misspelled `strain_energy`.
+- The word `symmetry` on a boundary that has conditions is refused, where it
+  replaced them in silence.
+- A structure reports the size of the through-thickness sums that cancel in
+  a symmetric section, so a heated circular plate free of load converges with
+  no deflection.
+- The height `z` in a material formula of a circular plate reaches the engine
+  as the height through the thickness, where it read the axial coordinate.
+- The results of a truss or a shell give every coordinate of space, where
+  they gave only x.
+- **A transient run with a flow post-processor** (`heat_flow`,
+  `reaction_force`, `force`, `flow_rate`, `boundary_flux`) failed at its
+  start. The row of the start time records it as not defined (NaN).
+- **Output units**: the shell rotations are in rad, and `strain_zz` and
+  `damage` are dimensionless.
 - **Spherical flows carry their hoop terms.** The divergence of the velocity
   includes $2 v_r / r$, with $v_r$ the radial velocity, and the radial
   momentum equation the hoop stresses of both hoop directions, where the flow

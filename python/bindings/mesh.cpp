@@ -340,6 +340,17 @@ defineBoundaryQueries(MeshClass & cls)
             return out;
           },
           "The names of the node sets.")
+      .def(
+          "nodeset",
+          [](const Mesh & mesh, const std::string & name)
+          {
+            const auto found = mesh.nodesets().find(name);
+            if (found == mesh.nodesets().end())
+              throw InputError("The mesh has no node set '" + name + "'.");
+            return found->second;
+          },
+          py::arg("name"),
+          "The nodes of a node set.")
       .def("element_centroid",
            &Mesh::elementCentroid,
            py::arg("element"),

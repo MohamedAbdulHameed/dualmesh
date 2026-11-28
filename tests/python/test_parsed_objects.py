@@ -29,7 +29,7 @@ def test_the_expression_evaluates_arrays_and_names_its_errors():
 
 def test_a_name_already_in_use_is_refused_for_a_function_or_a_parameter():
     """Objects resolve the functions they name at setup, so a function is never replaced."""
-    p = dualmesh.Problem(dualmesh.generate_line_mesh(0.0, 1.0, 4))
+    p = dualmesh.engine.Problem(dualmesh.generate_line_mesh(0.0, 1.0, 4))
     p.add_variable("temperature")
     p.add_function("k", 2.0)
     with pytest.raises(InputError, match="already a registered function"):
@@ -46,10 +46,10 @@ def _conduction(conductivity):
     """-d/dx (k(T) dT/dx) = 1e4 on [0, 1], T = 300 at both ends, with the
     conductivity given by `conductivity(problem)`."""
     mesh = dualmesh.generate_line_mesh(0.0, 1.0, 20)
-    p = dualmesh.Problem(mesh)
+    p = dualmesh.engine.Problem(mesh)
     p.add_variable("temperature", initial_condition=300.0)
     conductivity(p)
-    p.add_kernel("body_force", variable="temperature", value=1e4)
+    p.add_kernel("body_force", variable="temperature", source=1e4)
     p.add_boundary_condition(
         "Dirichlet",
         ["left", "right"],
@@ -63,9 +63,11 @@ def _conduction(conductivity):
 def _ramp(argument, points, values):
     """A line from 0 to 1 m whose temperature rises linearly from 300 K to 1200 K, with a table
     property k of the argument."""
-    p = dualmesh.Problem(dualmesh.generate_line_mesh(0.0, 1.0, 9))
+    p = dualmesh.engine.Problem(dualmesh.generate_line_mesh(0.0, 1.0, 9))
     p.add_variable("temperature")
-    p.add_property("table", property_name="k", argument=argument, points=points, values=values)
+    p.add_property(
+        "table", property_name="k", argument=argument, argument_values=points, values=values
+    )
     p.add_kernel("diffusion", variable="temperature", diffusivity="k")
     p.initialize()
     p.set_values("temperature", 300.0 + 900.0 * p.node_coordinates()[:, 0])
@@ -119,7 +121,7 @@ def test_a_table_conductivity_gives_the_solution_of_its_formula():
             "table",
             property_name="k",
             argument="temperature",
-            points=[300.0, 2000.0],
+            argument_values=[300.0, 2000.0],
             values=[10.0, 27.0],
         )
         p.add_kernel("diffusion", variable="temperature", diffusivity="k")
@@ -141,7 +143,7 @@ def _free_bar(eigenstrain):
     """A 3D bar held only against rigid motion, at a uniform temperature
     of 800 K: it expands freely, with no stress."""
     mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 2, 2, 2)
-    p = dualmesh.Problem(mesh)
+    p = dualmesh.engine.Problem(mesh)
     for v in ("temperature", "ux", "uy", "uz"):
         p.add_variable(v)
     p.add_kernel("diffusion", variable="temperature")
@@ -154,14 +156,14 @@ def _free_bar(eigenstrain):
     eigenstrain(p)
     p.add_property(
         "small_strain_stress",
-        displacements=["ux", "uy", "uz"],
+        displacement=["ux", "uy", "uz"],
         formulation="three_dimensional",
-        youngs_modulus=1e11,
-        poissons_ratio=0.3,
+        Young_modulus=1e11,
+        Poisson_ratio=0.3,
         eigenstrain_names=["expansion"],
     )
     for v in ("ux", "uy", "uz"):
-        p.add_kernel("stress_divergence", variable=v, displacements=["ux", "uy", "uz"])
+        p.add_kernel("stress_divergence", variable=v, displacement=["ux", "uy", "uz"])
     for v, side in (("ux", "left"), ("uy", "bottom"), ("uz", "back")):
         p.add_boundary_condition("Dirichlet", side, variable=v, value=0.0)
     p.solve()
@@ -181,7 +183,7 @@ def test_parsed_eigenstrain_matches_thermal_expansion(strain_type):
             "parsed_eigenstrain",
             expression=("3 * " if strain_type == "volumetric" else "") + "alpha * temperature",
             strain_type=strain_type,
-            eigenstrain_name="expansion",
+            property_name="expansion",
             constants={"alpha": alpha},
             stress_free_state={"temperature": t0},
         )
@@ -192,7 +194,7 @@ def test_parsed_eigenstrain_matches_thermal_expansion(strain_type):
             temperature="temperature",
             linear_expansion_coefficient=alpha,
             stress_free_temperature=t0,
-            eigenstrain_name="expansion",
+            property_name="expansion",
         )
 
     u = _free_bar(parsed)
@@ -213,7 +215,7 @@ def test_a_stress_free_state_refuses_an_expression_that_reads_a_property():
             "parsed_eigenstrain",
             expression="alpha * temperature",
             strain_type="linear",
-            eigenstrain_name="expansion",
+            property_name="expansion",
             stress_free_state={"temperature": t0},
         )
 
@@ -225,7 +227,7 @@ def test_a_stress_free_state_refuses_an_expression_that_reads_a_property():
             "parsed_eigenstrain",
             expression="(1e-5 + 1e-8*temperature) * temperature",
             strain_type="linear",
-            eigenstrain_name="expansion",
+            property_name="expansion",
             stress_free_state={"temperature": t0},
         )
 
@@ -243,7 +245,7 @@ def test_an_axial_parsed_eigenstrain_stretches_only_along_the_axis():
             expression="1e-3",
             strain_type="linear",
             direction="axial",
-            eigenstrain_name="expansion",
+            property_name="expansion",
         )
 
     u = _free_bar(axial)
@@ -260,7 +262,7 @@ def test_parsed_creep_reproduces_a_power_law_exactly(time_scheme):
     too large)."""
     A, n, Q, T, stress = 1e-30, 3.0, 2000.0, 700.0, 50e6
     mesh = dualmesh.generate_box_mesh(0, 1e-3, 0, 1e-3, 0, 1e-3, 1, 1, 1)
-    p = dualmesh.Problem(mesh)
+    p = dualmesh.engine.Problem(mesh)
     for v in ("temperature", "ux", "uy", "uz"):
         p.add_variable(v)
     p.add_kernel("diffusion", variable="temperature")
@@ -272,38 +274,30 @@ def test_parsed_creep_reproduces_a_power_law_exactly(time_scheme):
     )
     p.add_property(
         "small_strain_stress",
-        displacements=["ux", "uy", "uz"],
+        displacement=["ux", "uy", "uz"],
         formulation="three_dimensional",
-        youngs_modulus=1e11,
-        poissons_ratio=0.3,
-        creep_model="parsed",
-        creep_rate="A * von_mises_stress^n * exp(-Q / temperature)",
-        creep_constants={"A": A, "n": n, "Q": Q},
+        Young_modulus=1e11,
+        Poisson_ratio=0.3,
+        creep_rate="A * von_Mises_stress^n * exp(-Q / temperature)",
+        constants={"A": A, "n": n, "Q": Q},
         temperature="temperature",
     )
     for v in ("ux", "uy", "uz"):
-        p.add_kernel("stress_divergence", variable=v, displacements=["ux", "uy", "uz"])
+        p.add_kernel("stress_divergence", variable=v, displacement=["ux", "uy", "uz"])
     for v, side in (("ux", "left"), ("uy", "bottom"), ("uz", "back")):
         p.add_boundary_condition("Dirichlet", side, variable=v, value=0.0)
-    p.add_boundary_condition("traction", "front", variable="uz", traction=stress)
+    p.add_boundary_condition("traction", "front", variable="uz", value=stress)
     p.solve()
     p.solve_transient(end_time=1e6, time_step=2.5e5, time_scheme=time_scheme)
     strain = p.sample("uz", [[0.5e-3, 0.5e-3, 1e-3 * (1 - 1e-9)]])[0] / 1e-3
     rate = A * stress**n * numpy.exp(-Q / T)
     assert strain == pytest.approx(stress / 1e11 + rate * 1e6, rel=1e-8)
-    with pytest.raises(Exception, match="needs 'creep_rate'"):
-        p.add_property(
-            "small_strain_stress",
-            displacements=["ux", "uy", "uz"],
-            formulation="three_dimensional",
-            creep_model="parsed",
-        )
 
 
 def _creep_bar(**creep):
     """A unit cube at 700 K under a uniaxial stress of 50 MPa along z."""
     mesh = dualmesh.generate_box_mesh(0, 1e-3, 0, 1e-3, 0, 1e-3, 1, 1, 1)
-    p = dualmesh.Problem(mesh)
+    p = dualmesh.engine.Problem(mesh)
     for v in ("temperature", "ux", "uy", "uz"):
         p.add_variable(v)
     p.add_kernel("diffusion", variable="temperature")
@@ -315,18 +309,18 @@ def _creep_bar(**creep):
     )
     p.add_property(
         "small_strain_stress",
-        displacements=["ux", "uy", "uz"],
+        displacement=["ux", "uy", "uz"],
         formulation="three_dimensional",
-        youngs_modulus=1e11,
-        poissons_ratio=0.3,
+        Young_modulus=1e11,
+        Poisson_ratio=0.3,
         temperature="temperature",
-        **{"creep_model": "parsed", **creep},
+        **creep,
     )
     for v in ("ux", "uy", "uz"):
-        p.add_kernel("stress_divergence", variable=v, displacements=["ux", "uy", "uz"])
+        p.add_kernel("stress_divergence", variable=v, displacement=["ux", "uy", "uz"])
     for v, side in (("ux", "left"), ("uy", "bottom"), ("uz", "back")):
         p.add_boundary_condition("Dirichlet", side, variable=v, value=0.0)
-    p.add_boundary_condition("traction", "front", variable="uz", traction=50e6)
+    p.add_boundary_condition("traction", "front", variable="uz", value=50e6)
     return p
 
 
@@ -359,7 +353,7 @@ def test_parsed_creep_in_plane_stress_reproduces_the_power_law(method):
     Newton's method converges quadratically through the exact tangent."""
     A, n, stress, E, nu = 1e-30, 3.0, 50e6, 1e11, 0.3
     mesh = dualmesh.generate_rectangle_mesh(0, 1e-3, 0, 1e-3, 2, 2)
-    p = dualmesh.Problem(mesh, method=method)
+    p = dualmesh.engine.Problem(mesh, method=method)
     for v in ("temperature", "ux", "uy"):
         p.add_variable(v)
     p.add_kernel("diffusion", variable="temperature")
@@ -368,20 +362,19 @@ def test_parsed_creep_in_plane_stress_reproduces_the_power_law(method):
     )
     p.add_property(
         "small_strain_stress",
-        displacements=["ux", "uy"],
+        displacement=["ux", "uy"],
         formulation="plane_stress",
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        creep_model="parsed",
-        creep_rate="A * von_mises_stress^n",
-        creep_constants={"A": A, "n": n},
+        Young_modulus=E,
+        Poisson_ratio=nu,
+        creep_rate="A * von_Mises_stress^n",
+        constants={"A": A, "n": n},
         temperature="temperature",
     )
     for v in ("ux", "uy"):
-        p.add_kernel("stress_divergence", variable=v, displacements=["ux", "uy"])
+        p.add_kernel("stress_divergence", variable=v, displacement=["ux", "uy"])
     p.add_boundary_condition("Dirichlet", "left", variable="ux", value=0.0)
     p.add_boundary_condition("Dirichlet", "bottom", variable="uy", value=0.0)
-    p.add_boundary_condition("traction", "right", variable="ux", traction=stress)
+    p.add_boundary_condition("traction", "right", variable="ux", value=stress)
     p.solve(report="none")
     result = p.solve_transient(end_time=1e6, time_step=2.5e5, report="none")
     creep = A * stress**n * 1e6
@@ -401,9 +394,11 @@ def test_parsed_creep_in_plane_stress_reproduces_the_power_law(method):
 
 def _bar_creep_strain(rate, constants, end_time, time_step):
     """The creep strain of _creep_bar after end_time, from the axial strain."""
-    p = _creep_bar(creep_rate=rate, creep_constants=constants)
+    p = _creep_bar(creep_rate=rate, constants=constants)
     p.solve(report="none")
-    p.solve_transient(end_time=end_time, time_step=time_step, time_stepper="fixed", report="none")
+    p.solve_transient(
+        end_time=end_time, time_step=time_step, step_control={"by": "fixed"}, report="none"
+    )
     strain = p.sample("uz", [[0.5e-3, 0.5e-3, 1e-3 * (1 - 1e-9)]])[0] / 1e-3
     return strain - 50e6 / 1e11
 
@@ -414,7 +409,7 @@ def test_time_hardening_creep_takes_the_rate_at_the_end_of_each_step():
     converges to the closed form at the order m of the singularity t^(m-1) at t = 0 (measured
     ratio 1.36 per halving, 2^0.5 = 1.41)."""
     A, n, m = 1e-30, 3.0, 0.5
-    rate = "A*von_mises_stress^n*m*t^(m-1)"
+    rate = "A*von_Mises_stress^n*m*t^(m-1)"
     constants = {"A": A, "n": n, "m": m}
     scale = A * 50e6**n
     steps = 4
@@ -431,7 +426,7 @@ def test_strain_hardening_creep_solves_the_hardening_at_the_end_of_each_step():
     dp = dt A sigma^n (p_old + dp + p0)^(-k), and the strain converges to the closed form
     (p + p0)^(1+k) - p0^(1+k) = (1 + k) A sigma^n t."""
     A, n, k, p0 = 1e-30, 3.0, 0.5, 1e-6
-    rate = "A*von_mises_stress^n*(equivalent_creep_strain + p0)^(-k)"
+    rate = "A*von_Mises_stress^n*(equivalent_creep_strain + p0)^(-k)"
     constants = {"A": A, "n": n, "k": k, "p0": p0}
     scale = A * 50e6**n
     dt, p = 2.5e5, 0.0

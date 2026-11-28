@@ -114,31 +114,26 @@ ghia_v = numpy.array(
 
 
 def solve_with_dualmesh(resolution: int, Reynolds_number: float = 100.0):
-    """Lid-driven cavity on the unit square, penalty Navier-Stokes."""
-    mesh = dualmesh.generate_rectangle_mesh(
-        x_min=0.0,
-        x_max=1.0,
-        y_min=0.0,
-        y_max=1.0,
-        num_x_elements=resolution,
-        num_y_elements=resolution,
-    )
-    problem = dualmesh.Problem(mesh, method="dmcdm")
-    flow = problem.add_physics(
-        "fluid_dynamics",
-        dynamic_viscosity=1.0,
-        density=Reynolds_number,
-        formulation="penalty",
-        penalty_parameter=1.0e8,
-    )
-    flow.add_boundary_condition(
-        ["velocity_x = 0", "velocity_y = 0"], boundary=["left", "right", "bottom"]
-    )
-    flow.add_boundary_condition(
-        ["velocity_x = 1", "velocity_y = 0"], boundary="top", scale_with_load=True
-    )
-    problem.solve(load_factors=[0.25, 0.5, 1.0], max_iterations=50)
-    return problem
+    """Lid-driven cavity on the unit square, penalty Navier-Stokes, and its velocities at the
+    points of Ghia et al.: u along x = 1/2 and v along y = 1/2."""
+    flow = dualmesh.Problem()
+    flow.mesh(rectangle={"size": ["1 m", "1 m"], "cells": [resolution, resolution]})
+    flow.method("DMCDM")
+    flow.physics("fluid_dynamics", formulation="penalty", penalty_parameter="1e8 Pa*s")
+    flow.properties(density=Reynolds_number, dynamic_viscosity="1 Pa*s")
+    for wall in ("left", "right", "bottom"):
+        flow.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+    # The lid comes last, so that the two top corners move with it.
+    flow.boundary_conditions("top", velocity=["1 m/s", "0 m/s"])
+    for index, y in enumerate(ghia_y):
+        flow.postprocessors(f"u_{index}", value="velocity_x", point=[0.5, float(y)])
+    for index, x in enumerate(ghia_x):
+        flow.postprocessors(f"v_{index}", value="velocity_y", point=[float(x), 0.5])
+    flow.solver(maximum_iterations=50)
+    solution = flow.solve()
+    u = [solution.postprocessor(f"u_{index}")[-1] for index in range(len(ghia_y))]
+    v = [solution.postprocessor(f"v_{index}")[-1] for index in range(len(ghia_x))]
+    return numpy.asarray(u), numpy.asarray(v)
 
 
 def read_openfoam(path: Path, component: int, length: float = 0.1):
@@ -155,13 +150,7 @@ def main() -> int:
     parser.add_argument("--plot", action="store_true", help="save a comparison figure")
     arguments = parser.parse_args()
 
-    problem = solve_with_dualmesh(arguments.resolution, arguments.reynolds_number)
-    dual_u = problem.sample(
-        "velocity_x", numpy.column_stack([numpy.full_like(ghia_y, 0.5), ghia_y])
-    )
-    dual_v = problem.sample(
-        "velocity_y", numpy.column_stack([ghia_x, numpy.full_like(ghia_x, 0.5)])
-    )
+    dual_u, dual_v = solve_with_dualmesh(arguments.resolution, arguments.reynolds_number)
 
     sampled = sorted(arguments.case.glob("postProcessing/sampleDict/*/vertical_U.xy"))
     foam_u = foam_v = None

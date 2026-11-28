@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Reactor criticality with the generic PDE solver: neutron diffusion written
-with general_form_PDE, and k from the eigenvalue study of any problem.
+"""Reactor criticality with the generic PDE solver: neutron diffusion written as models of the
+input, or with general_form_PDE of the engine on a segment along the radius of an infinite
+cylinder or a sphere, which the input does not take, and k from the eigenvalue study of any
+problem.
 
 The fission source carries the symbol eigenvalue, which is 1 / k, so the
 smallest eigenvalue gives the largest k. The checks are the analytical
@@ -31,10 +33,14 @@ D, sigma_a, nu_sigma_f = 0.01, 2.0, 3.0
 j0_zero = 2.404825557695773
 
 
-def one_group(mesh, method="fem", coordinates="cartesian", zero_flux=None, vacuum_ratio=None):
-    """One-group diffusion, with zero flux on the side sets ``zero_flux`` or
-    the vacuum condition -D dphi/dn = phi / ratio on every side set."""
-    problem = dualmesh.Problem(mesh, method=method, coordinates=coordinates)
+#: The unit of a neutron flux.
+flux_unit = "1/(m^2*s)"
+
+
+def one_group(mesh, coordinates):
+    """One-group diffusion of the engine on a segment along the radius, in axisymmetric or
+    spherical coordinates, with zero flux at the outer radius."""
+    problem = dualmesh.engine.Problem(mesh, coordinate_system=coordinates)
     neutrons = problem.add_physics(
         "general_form_PDE",
         variables=["phi"],
@@ -43,18 +49,40 @@ def one_group(mesh, method="fem", coordinates="cartesian", zero_flux=None, vacuu
         f="eigenvalue*nu_sigma_f*phi",
         nu_sigma_f=nu_sigma_f,
     )
-    if zero_flux:
-        neutrons.add_boundary_condition("phi = 0", boundary=list(zero_flux))
-    if vacuum_ratio:
-        neutrons.add_boundary_condition(
-            "normal_flux = phi/ratio", boundary=list(mesh.sideset_names()), ratio=vacuum_ratio
-        )
+    neutrons.add_boundary_condition("phi = 0", boundary="right")
     return problem
 
 
 def k_effective(problem) -> float:
-    result = problem.solve_eigenvalue(num_modes=1, report="none")
+    result = problem.solve_eigenvalue(count=1, report="none")
     return 1.0 / float(result.eigenvalues[0])
+
+
+def one_group_core(mesh: dict, method="FEM", zero_flux=(), vacuum_ratio=None):
+    """One-group diffusion as a model of the input on the mesh section mesh, with zero flux on
+    the boundaries zero_flux, or the vacuum condition -D dphi/dn = phi / ratio on the boundaries
+    left and right of a segment. The fission source reads the eigenvalue 1/k."""
+    core = dualmesh.Problem({"mesh": mesh})
+    core.method(method)
+    core.models(
+        "neutrons",
+        unknown={"phi": {"unit": flux_unit}},
+        flux=f"-[{D} m]*grad(phi)",
+        source=f"-[{sigma_a} 1/m]*phi + eigenvalue*[{nu_sigma_f} 1/m]*phi",
+        flux_name="neutron_current",
+    )
+    for boundary in zero_flux:
+        core.boundary_conditions(boundary, phi=f"0 {flux_unit}")
+    if vacuum_ratio:
+        for boundary in ("left", "right"):
+            core.boundary_conditions(boundary, neutron_current=f"phi/{vacuum_ratio}")
+    core.eigenvalues(count=1)
+    return core
+
+
+def k_of(solution) -> float:
+    """The effective multiplication factor, 1 over the smallest eigenvalue."""
+    return 1.0 / float(solution.eigenvalues[0])
 
 
 def k_bare(buckling):
@@ -65,26 +93,27 @@ def orders(errors):
     return [math.log2(errors[i] / errors[i + 1]) for i in range(len(errors) - 1)]
 
 
-@pytest.mark.parametrize("method", ["fem", "dmcdm"])
+def slab(cells: int) -> dict:
+    """The mesh section of a slab of thickness 1 m."""
+    return {"segment": {"length": "1 m", "cells": cells}}
+
+
+@pytest.mark.parametrize("method", ["FEM", "DMCDM"])
 def test_bare_slab_converges_at_second_order(method):
     """H = 1 m with zero flux at both faces: k = 3 / (2 + 0.01 pi^2)."""
     exact = k_bare(math.pi**2)
     errors = []
     for n in (20, 40, 80):
-        mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=n)
-        errors.append(
-            abs(k_effective(one_group(mesh, method, zero_flux=mesh.sideset_names())) - exact)
-        )
+        core = one_group_core(slab(n), method, zero_flux=("left", "right"))
+        errors.append(abs(k_of(core.solve(report="none")) - exact))
     assert errors[-1] < 2e-5
     assert min(orders(errors)) > 1.9, errors
 
 
 def test_the_fundamental_mode_of_a_slab_is_the_cosine():
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=40)
-    problem = one_group(mesh, zero_flux=mesh.sideset_names())
-    k_effective(problem)
-    x = problem.node_coordinates()[:, 0]
-    phi = numpy.asarray(problem.values("phi"))
+    solution = one_group_core(slab(40), zero_flux=("left", "right")).solve(report="none")
+    x = solution.coordinates("phi")[:, 0]
+    phi = solution.field("phi")[:, 0]
     assert numpy.all(phi >= -1e-12)
     assert numpy.max(numpy.abs(phi / phi.max() - numpy.cos(math.pi * (x - 0.5)))) < 2e-3
 
@@ -94,20 +123,21 @@ def test_bare_infinite_cylinder_and_sphere():
     (pi / R)^2 in spherical coordinates, with zero flux at r = R."""
     radius = 0.5
     mesh = dualmesh.generate_line_mesh(start=0.0, end=radius, num_elements=80)
-    cylinder = k_effective(one_group(mesh, coordinates="axisymmetric", zero_flux=["right"]))
+    cylinder = k_effective(one_group(mesh, "axisymmetric"))
     assert cylinder == pytest.approx(k_bare((j0_zero / radius) ** 2), rel=2e-5)
-    sphere = k_effective(one_group(mesh, coordinates="spherical", zero_flux=["right"]))
+    sphere = k_effective(one_group(mesh, "spherical"))
     assert sphere == pytest.approx(k_bare((math.pi / radius) ** 2), rel=2e-5)
 
 
 def test_finite_cylinder_in_two_dimensions():
     """A bare cylinder of radius R = 0.5 m and height H = 1 m: B^2 =
     (2.405 / R)^2 + (pi / H)^2 (Lee, Sect. 5.3.3)."""
-    mesh = dualmesh.generate_rectangle_mesh(
-        x_min=0.0, x_max=0.5, y_min=0.0, y_max=1.0, num_x_elements=40, num_y_elements=80
-    )
-    problem = one_group(mesh, coordinates="axisymmetric", zero_flux=["right", "top", "bottom"])
-    assert k_effective(problem) == pytest.approx(
+    mesh = {
+        "rectangle": {"size": ["0.5 m", "1 m"], "cells": [40, 80]},
+        "coordinate_system": "axisymmetric",
+    }
+    core = one_group_core(mesh, zero_flux=("right", "top", "bottom"))
+    assert k_of(core.solve(report="none")) == pytest.approx(
         k_bare((j0_zero / 0.5) ** 2 + math.pi**2), rel=3e-5
     )
 
@@ -122,39 +152,40 @@ def test_vacuum_boundary_of_a_slab(ratio):
     buckling = (
         brentq(lambda b: D * b * math.tan(b * a) - 1.0 / ratio, 1e-6, math.pi / (2 * a) - 1e-9) ** 2
     )
-    mesh = dualmesh.generate_line_mesh(start=-a, end=a, num_elements=200)
-    assert k_effective(one_group(mesh, vacuum_ratio=ratio)) == pytest.approx(
-        k_bare(buckling), rel=1e-6
-    )
+    mesh = {"segment": {"origin": f"{-a} m", "length": f"{2 * a} m", "cells": 200}}
+    solution = one_group_core(mesh, vacuum_ratio=ratio).solve(report="none")
+    assert k_of(solution) == pytest.approx(k_bare(buckling), rel=1e-6)
 
 
-def two_group(mesh, buckling=0.0):
-    """Fuel 1 of the IAEA PWR benchmark in SI units, with a transverse buckling
-    that adds D_g B^2 to the removal of each group."""
-    problem = dualmesh.Problem(mesh, method="fem")
-    neutrons = problem.add_physics(
-        "general_form_PDE",
-        variables=["phi1", "phi2"],
-        c={"phi1": 0.015, "phi2": 0.004},
-        a={
-            "phi1": 1.0 + 2.0 + 0.015 * buckling,
-            "phi2": {"phi2": 8.0 + 0.004 * buckling, "phi1": -2.0},
-        },
-        f={"phi1": "eigenvalue*13.5*phi2"},
+def two_group(mesh: dict, buckling=0.0):
+    """Fuel 1 of the IAEA PWR benchmark in SI units, as two models of the input, with a
+    transverse buckling that adds D_g B^2 to the removal of each group."""
+    core = dualmesh.Problem({"mesh": mesh})
+    core.models(
+        "fast_group",
+        unknown={"phi1": {"unit": flux_unit}},
+        flux="-[0.015 m]*grad(phi1)",
+        source=f"-[{1.0 + 2.0 + 0.015 * buckling} 1/m]*phi1 + eigenvalue*[13.5 1/m]*phi2",
     )
-    return problem, neutrons
+    core.models(
+        "thermal_group",
+        unknown={"phi2": {"unit": flux_unit}},
+        flux="-[0.004 m]*grad(phi2)",
+        source=f"-[{8.0 + 0.004 * buckling} 1/m]*phi2 + [2 1/m]*phi1",
+    )
+    core.eigenvalues(count=1)
+    return core
 
 
 def test_two_group_infinite_medium():
     """With reflection at every face the flux is flat and k_inf = nu Sigma_f2
     Sigma_12 / ((Sigma_a1 + Sigma_12) Sigma_a2) = 1.125 (Lee, Eq. 7.27), with
     the thermal to fast ratio Sigma_12 / Sigma_a2 = 0.25."""
-    mesh = dualmesh.generate_rectangle_mesh(
-        x_min=0.0, x_max=0.2, y_min=0.0, y_max=0.2, num_x_elements=4, num_y_elements=4
+    solution = two_group({"rectangle": {"size": ["0.2 m", "0.2 m"], "cells": [4, 4]}}).solve(
+        report="none"
     )
-    problem, _ = two_group(mesh)
-    assert k_effective(problem) == pytest.approx(1.125, rel=1e-12)
-    ratio = numpy.asarray(problem.values("phi2")) / numpy.asarray(problem.values("phi1"))
+    assert k_of(solution) == pytest.approx(1.125, rel=1e-12)
+    ratio = solution.field("phi2")[:, 0] / solution.field("phi1")[:, 0]
     assert numpy.allclose(ratio, 0.25, rtol=1e-10)
 
 
@@ -162,14 +193,14 @@ def test_two_group_bare_core_with_a_transverse_buckling():
     """A square of side 2 m with zero flux and a transverse buckling of 0.8
     /m^2: B^2 = 2 (pi / 2)^2 + 0.8."""
     side, transverse = 2.0, 0.8
-    mesh = dualmesh.generate_rectangle_mesh(
-        x_min=0.0, x_max=side, y_min=0.0, y_max=side, num_x_elements=40, num_y_elements=40
+    core = two_group(
+        {"rectangle": {"size": [f"{side} m", f"{side} m"], "cells": [40, 40]}}, transverse
     )
-    problem, neutrons = two_group(mesh, buckling=transverse)
-    neutrons.add_boundary_condition(["phi1 = 0", "phi2 = 0"], boundary=list(mesh.sideset_names()))
+    for boundary in ("left", "right", "bottom", "top"):
+        core.boundary_conditions(boundary, phi1=f"0 {flux_unit}", phi2=f"0 {flux_unit}")
     b2 = 2 * (math.pi / side) ** 2 + transverse
     exact = 13.5 * 2.0 / ((1.0 + 2.0 + 0.015 * b2) * (8.0 + 0.004 * b2))
-    assert k_effective(problem) == pytest.approx(exact, rel=1e-4)
+    assert k_of(core.solve(report="none")) == pytest.approx(exact, rel=1e-4)
 
 
 def test_the_example_matches_two_group_theory():

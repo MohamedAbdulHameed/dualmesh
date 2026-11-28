@@ -65,13 +65,15 @@ def build_mesh(n, path):
 def solve(mesh_file):
     import dualmesh
 
-    membrane = dualmesh.problem(mesh={"file": str(mesh_file), "length_unit": "m"}, method="FEM")
+    membrane = dualmesh.Problem(
+        {"mesh": {"file": str(mesh_file), "length_unit": "m"}, "method": "FEM"}
+    )
     membrane.physics("solid_mechanics", formulation="plane_stress")
     membrane.properties(Young_modulus="210 GPa", Poisson_ratio=0.3)
     membrane.boundary_conditions("x0", displacement_x="0 m")
     membrane.boundary_conditions("y0", displacement_y="0 m")
-    membrane.boundary_conditions("outer", pressure="-10 MPa")
-    membrane.postprocessor("stress_at_D", point_value="stress_yy", point=["2 m", "0 m"])
+    membrane.boundary_conditions("outer", surface_pressure="-10 MPa")
+    membrane.postprocessors("stress_at_D", value="stress_yy", point=["2 m", "0 m"])
     start = time.perf_counter()
     solution = membrane.solve(report="none")
     elapsed = time.perf_counter() - start

@@ -12,7 +12,7 @@ against the statics of the wrench and beam theory.
 
 The scripts are in ``examples/wrench``.  The mesh functions of
 :mod:`dualmesh` name and check the boundaries, and the input of
-:class:`dualmesh.problem` solves the wrench.
+:class:`dualmesh.Problem` solves the wrench.
 
 The problem
 -----------
@@ -193,7 +193,7 @@ The function ``wrench`` of ``wrench.py`` builds the input of the problem.
 
    .. literalinclude:: ../../examples/wrench/wrench.py
       :language: python
-      :start-at: tool = dualmesh.problem(
+      :start-at: tool = dualmesh.Problem(
       :end-before: tool.physics(
       :dedent: 4
 
@@ -243,11 +243,11 @@ The function ``wrench`` of ``wrench.py`` builds the input of the problem.
 
    .. literalinclude:: ../../examples/wrench/wrench.py
       :language: python
-      :start-at: tool.postprocessor("reaction"
+      :start-at: tool.postprocessors("reaction"
       :end-at: tool.output(
       :dedent: 4
 
-   ``boundary_flux: traction_y`` integrates the traction of the solid along
+   ``flow: traction_y`` integrates the traction of the solid along
    :math:`y` over the jaws, which is the reaction of the nut.  The line
    ``section`` samples :math:`\sigma_{xx}` across the handle at :math:`x = 60\
    \mathrm{mm}`, and ``edge`` takes the von Mises stress at the edge of that

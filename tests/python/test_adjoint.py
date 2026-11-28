@@ -20,7 +20,7 @@ def heat_problem(method="fem", nonlinear=False, mesh=None):
     residual depends on is a named settable parameter."""
     if mesh is None:
         mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 12, 12)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_parameter("k", 2.0)
     problem.add_parameter("q", 6.0)
     problem.add_parameter("T0", 0.5)
@@ -31,7 +31,7 @@ def heat_problem(method="fem", nonlinear=False, mesh=None):
         diffusivity="k",
         **({"solution_polynomial": [1.0, 0.05]} if nonlinear else {}),
     )
-    problem.add_kernel("body_force", variable="temperature", value="q")
+    problem.add_kernel("body_force", variable="temperature", source="q")
     problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=0.0)
     problem.add_boundary_condition("Dirichlet", "right", variable="temperature", value="T0")
     problem.solve(report="none")
@@ -149,7 +149,7 @@ def test_a_solution_that_is_not_of_the_model_as_it_stands_is_refused():
 
 def test_a_problem_with_a_material_history_is_refused():
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 2, 2)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_parameter("E", 2.0e11)
     for name in ("u", "v", "T"):
         problem.add_variable(name)
@@ -158,15 +158,14 @@ def test_a_problem_with_a_material_history_is_refused():
     problem.add_boundary_condition("Dirichlet", "right", variable="T", value=900.0)
     problem.add_property(
         "small_strain_stress",
-        displacements=["u", "v"],
+        displacement=["u", "v"],
         formulation="plane_strain",
-        youngs_modulus="E",
-        poissons_ratio=0.3,
-        creep_model="parsed",
-        creep_rate="1e-30*von_mises_stress^3",
+        Young_modulus="E",
+        Poisson_ratio=0.3,
+        creep_rate="1e-30*von_Mises_stress^3",
         temperature="T",
     )
-    problem.add_kernel("stress_divergence", displacements=["u", "v"])
+    problem.add_kernel("stress_divergence", displacement=["u", "v"])
     problem.add_boundary_condition("Dirichlet", "left", variable="u", value=0.0)
     problem.add_boundary_condition("Dirichlet", "bottom", variable="v", value=0.0)
     problem.solve(report="none")

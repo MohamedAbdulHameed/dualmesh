@@ -7,27 +7,32 @@ initialised::
 
     import dualmesh
 
-    problem = dualmesh.Problem(dualmesh.read_mesh("wrench.msh"), method="fem")
-    solid = problem.add_physics("solid_mechanics", youngs_modulus=200.0e9, poissons_ratio=0.3)
+    problem = dualmesh.engine.Problem(dualmesh.read_mesh("wrench.msh"), method="fem")
+    solid = problem.add_physics("solid_mechanics", Young_modulus=200.0e9, Poisson_ratio=0.3)
     solid.add_boundary_condition("fixed", boundary="jaws")
     solid.add_boundary_condition("total_force = [0, -150, 0]", boundary="grip")
     problem.solve()
 
 Each physics defines its variables.  heat_conduction has ``temperature``,
-solid_mechanics has ``disp_x``, ``disp_y`` and ``disp_z``, and fluid_dynamics
+solid_mechanics has ``displacement_x``, ``displacement_y`` and ``displacement_z``, and fluid_dynamics
 has ``velocity_x``, ``velocity_y``, ``velocity_z`` and ``pressure``.  The
 fields of general_form_PDE are named in its ``variables``.  The boundary
 conditions of a physics are written as text.  A variable on the left
 prescribes its value, and the name of the flux of the physics on the left
-prescribes the flux.  A vector (``traction``, ``total_force``) is split into
+prescribes the flux.  A text given to a parameter with a unit, or to the
+right side of a condition, is a formula of the model language of the case
+files, whose dimension is checked: a bare number is a value in SI units, and
+a number in square brackets with its unit, such as ``[150 N]``, is converted
+to SI (:mod:`dualmesh.physics.formulas`).  A vector (``traction``, ``total_force``) is split into
 one object per component.  The extra terms of a physics take the type
 names and the parameters of the objects (:doc:`/objects`), with the
 variables of the physics filled in.  A coupling between two physics
 (``thermal_expansion`` or ``nonisothermal_flow``) is added with
-:meth:`dualmesh.Problem.add_coupling`.
+:meth:`dualmesh.engine.Problem.add_coupling`.
 
 The package holds one module per physics: ``base`` (the :class:`Physics` and
-:class:`Coupling` base classes and the registry), ``heat`` (heat_conduction),
+:class:`Coupling` base classes and the registry), ``formulas`` (the formulas
+of the parameters and the conditions), ``heat`` (heat_conduction),
 ``general_form`` (general_form_PDE), ``solid`` (solid_mechanics), ``fluid``
 (fluid_dynamics) and ``couplings``.
 """
@@ -39,6 +44,7 @@ from .base import (
     Physics,
     create,
     describe,
+    flow_formulation,
     is_registered,
     label,
     problem_method,
@@ -70,6 +76,7 @@ __all__ = [
     "ThermalExpansion",
     "create",
     "describe",
+    "flow_formulation",
     "is_registered",
     "label",
     "problem_method",

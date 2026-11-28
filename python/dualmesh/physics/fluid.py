@@ -10,7 +10,7 @@ from typing import ClassVar
 from .. import _core
 from ..model.sympy_form import coordinate_symbols, sympy_gradient
 from ..parameters import InputError, parameter
-from .base import Physics, label, list_items, register, vector_components
+from .base import Physics, flow_formulation, label, list_items, register, vector_components
 
 FLOW_FORMULATIONS = ("equal_order", "Taylor-Hood", "penalty")
 FLOW_TIME_INTEGRATIONS = ("monolithic", "projection")
@@ -76,11 +76,12 @@ class FluidDynamics(Physics):
     )
     penalty_parameter: float | None = parameter(
         None,
-        description="Penalty parameter gamma (Pa s) of the penalty formulation, p = -gamma div v. Default 1e8: the divergence of the velocity is -p/gamma, so it stays about 1e-8 of the velocity gradient in a non-dimensional problem. Only the penalty formulation takes it.",
+        unit="Pa s",
+        description="Penalty parameter gamma of the penalty formulation, p = -gamma div v. Default 1e8: the divergence of the velocity is -p/gamma, so it stays about 1e-8 of the velocity gradient in a non-dimensional problem. Only the penalty formulation takes it.",
     )
     #: The pressure variable of the pressure and Taylor-Hood formulations.
     pressure: ClassVar[str] = "pressure"
-    body_force: Sequence[float | str] | None = parameter(
+    body_force_density: Sequence[float | str] | None = parameter(
         None,
         unit="N/m^3",
         description="Body force per unit volume, one value per component, each a constant or an expression of x, y, z and t. It enters the momentum equations and their streamline stabilisation. Default none: no body force.",
@@ -153,7 +154,7 @@ class FluidDynamics(Physics):
         """The force of the fluid on ``boundary``, in N, or in N/m in a plane
         flow, by direction: ``{"x": Fx, "y": Fy}``, the drag and the lift of a body in
         the flow.  On a wall of prescribed velocity it is the reaction there,
-        conserved exactly (:meth:`~dualmesh.Problem.boundary_flux`)."""
+        conserved exactly (:meth:`~dualmesh.engine.Problem.boundary_flux`)."""
         return {
             v[len(self.velocity) + 1 :]: self._problem.boundary_flux(v, boundary)
             for v in self.velocities
@@ -194,6 +195,23 @@ class FluidDynamics(Physics):
     def _variable_units(self) -> dict:
         return {**dict.fromkeys(self.velocities, "m/s"), self.pressure: "Pa"}
 
+    def _lower_formulas(self, context) -> None:
+        """The formulas of the parameters with a unit and of the initial state, as the engine
+        takes them."""
+        super()._lower_formulas(context)
+        where = label(self.type_name, self.name)
+        initial = dict(self.initial_condition)
+        velocity = initial.get(self.velocity)
+        if isinstance(velocity, str):
+            velocity = list_items(velocity, None, f"{where}, initial {self.velocity}")
+        if isinstance(velocity, (list, tuple)):
+            initial[self.velocity] = context.lower_all(velocity, "m/s", where, "initial velocity")
+        if self.pressure in initial:
+            initial[self.pressure] = context.lower(
+                initial[self.pressure], "Pa", where, "initial pressure"
+            )
+        self.initial_condition = initial
+
     def _dimension(self) -> int:
         return len(self.velocities)
 
@@ -201,16 +219,11 @@ class FluidDynamics(Physics):
         return {self.pressure: "first"} if self.formulation == "Taylor-Hood" else {}
 
     def _attach(self, problem) -> None:
-        self._resolve(problem.coordinates, problem.mesh.dimension)
-        if self.formulation is None:
-            # Taylor-Hood is stable without stabilisation, so it is the default where it applies:
-            # FEM given on a quadratic mesh (a flow takes DMCDM when the method is left out).
-            taylor_hood = (
-                problem._method_given
-                and problem.method == "FEM"
-                and _is_quadratic_mesh(problem.mesh)
-            )
-            self.formulation = "Taylor-Hood" if taylor_hood else "equal_order"
+        self._resolve(problem.coordinate_system, problem.mesh.dimension)
+        self.formulation = flow_formulation(
+            self.formulation,
+            problem._method_given and problem.method == "FEM" and _is_quadratic_mesh(problem.mesh),
+        )
         if self.penalty_parameter is not None and self.formulation != "penalty":
             raise InputError(
                 f"{label(self.type_name, self.name)}: penalty_parameter is a parameter of formulation='penalty', and this flow has formulation='{self.formulation}'."
@@ -218,7 +231,7 @@ class FluidDynamics(Physics):
         if self.formulation == "Taylor-Hood":
             if problem.method != "FEM":
                 raise InputError(
-                    f"{label(self.type_name, self.name)}: the Taylor-Hood element needs the finite element method, dualmesh.Problem(mesh, method='FEM'). The other methods use formulation='equal_order'."
+                    f"{label(self.type_name, self.name)}: the Taylor-Hood element needs the finite element method, dualmesh.engine.Problem(mesh, method='FEM'). The other methods use formulation='equal_order'."
                 )
             if not _is_quadratic_mesh(problem.mesh):
                 raise InputError(
@@ -233,8 +246,8 @@ class FluidDynamics(Physics):
             {} if self.penalty_parameter is None else {"penalty_parameter": self.penalty_parameter}
         )
         force = (
-            [f if isinstance(f, str) else float(f) for f in self.body_force]
-            if self.body_force is not None
+            [f if isinstance(f, str) else float(f) for f in self.body_force_density]
+            if self.body_force_density is not None
             else [0.0] * len(velocities)
         )
         for component, variable in enumerate(velocities):
@@ -242,7 +255,7 @@ class FluidDynamics(Physics):
         if self._pressure_formulation:
             self._add_mass_equation(problem, velocities)
         else:
-            problem.add_property("penalty_pressure", velocities=velocities, **penalty, **restrict)
+            problem.add_property("penalty_pressure", velocity=velocities, **penalty, **restrict)
         # A transient run starts from the projection of the initial velocity onto a field without
         # divergence that keeps the prescribed values.
         _core.attach_start_projection(
@@ -253,7 +266,7 @@ class FluidDynamics(Physics):
         if self.time_integration == "projection":
             # The projection takes the terms of the flow from its kernels.
             settings = _core.ProjectionSettings()
-            settings.order = self.time_order
+            settings.time_order = self.time_order
             self._projection = _core.attach_projection(problem._problem, settings)
 
     def _add_momentum_kernels(self, problem, variable, velocities, force, penalty) -> None:
@@ -267,23 +280,23 @@ class FluidDynamics(Physics):
 
         add(
             "viscous_stress",
-            velocities=velocities,
+            velocity=velocities,
             dynamic_viscosity=self.dynamic_viscosity,
-            form=self.viscous_form,
+            viscous_form=self.viscous_form,
         )
         if self._pressure_formulation:
-            add("pressure_gradient", velocities=velocities, pressure=self.pressure)
+            add("pressure_gradient", velocity=velocities, pressure=self.pressure)
             # The inertia of an equal-order flow takes the streamline stabilisation (SUPG), and
             # the mass equation finds its own pressure stabilisation. The Taylor-Hood element
             # needs neither.
             if self.formulation == "equal_order" and self.density != 0.0:
-                add("momentum_stabilization", velocities=velocities)
+                add("momentum_stabilization", velocity=velocities)
         else:
-            add("penalty_incompressibility", velocities=velocities, **penalty)
+            add("penalty_incompressibility", velocity=velocities, **penalty)
         if self.density:
             add("advection", velocity=velocities, coefficient=self.density)
         if force != 0.0:
-            add("body_force", value=force)
+            add("body_force", source=force)
         # The inertia rho dv/dt of a transient solve, which a steady solve leaves out. It comes
         # after the body force, so that the residual sums its terms in this order.
         if self.density:
@@ -297,7 +310,7 @@ class FluidDynamics(Physics):
         problem.add_kernel(
             "mass_conservation",
             variable=self.pressure,
-            velocities=velocities,
+            velocity=velocities,
             **self._restriction(),
         )
         boundaries = list(problem.mesh.sideset_names())
@@ -306,7 +319,7 @@ class FluidDynamics(Physics):
                 "mass_flux",
                 boundaries,
                 variable=self.pressure,
-                velocities=velocities,
+                velocity=velocities,
             )
 
     def _manufactured_terms(self, fields, coordinates, dimension):
@@ -338,9 +351,10 @@ class FluidDynamics(Physics):
     def _set_manufactured_source(self, forcing):
         # The streamline stabilisation is consistent only when its residual
         # carries the same body force as the momentum equations.
-        if self.body_force is not None:
+        if self.body_force_density is not None:
             raise InputError(
-                f"{label(self.type_name, self.name)}: a manufactured solution sets the body force itself, so leave body_force unset."
+                f"{label(self.type_name, self.name)}: a manufactured solution sets the body force itself, so leave body_force_density unset."
             )
-        self.body_force = [forcing[v] for v in self.velocities]
+        self.body_force_density = [forcing[v] for v in self.velocities]
+
         return set(self.velocities)

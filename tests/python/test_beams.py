@@ -28,7 +28,7 @@ def stiffness(power_law_index):
         power_law_index=power_law_index,
         height=height,
         width=width,
-        poissons_ratio=Poisson_ratio,
+        Poisson_ratio=Poisson_ratio,
     )
 
 
@@ -55,22 +55,22 @@ def beam_problem(
     power_law_index=0.0,
     support="pinned",
     method="dmcdm",
-    von_karman=False,
+    kinematics="small",
     load=distributed_load,
 ):
     """Half-beam model; returns (problem, third_variable_name)."""
     s = stiffness(power_law_index)
     mesh = dualmesh.generate_line_mesh(start=0.0, end=length / 2, num_elements=num_elements)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     third = "rotation" if model == "beam_Timoshenko_displacement" else "moment"
     for name in ("axial_disp", "deflection", third):
         problem.add_variable(name)
     common = dict(
-        extensional_stiffness=s.extensional,
+        axial_stiffness=s.extensional,
         coupling_stiffness=s.coupling,
         bending_stiffness=s.bending,
-        transverse_load=load,
-        von_karman=von_karman,
+        line_load=load,
+        kinematics=kinematics,
     )
     # The Euler-Bernoulli beam has no shear deformation, so it takes no shear stiffness.
     if model != "beam_Euler-Bernoulli_mixed":
@@ -79,7 +79,7 @@ def beam_problem(
         variables = dict(
             axial_displacement="axial_disp",
             transverse_displacement="deflection",
-            rotation="rotation",
+            section_rotation="rotation",
         )
     else:
         variables = dict(
@@ -91,7 +91,7 @@ def beam_problem(
         options = dict(common, **variables, variable=variable)
         if model == "beam_Timoshenko_displacement" and variable == "rotation":
             # Reduced integration of the shear term removes shear locking.
-            options.update(quadrature="midpoint", reduced_integration=True)
+            options.update(quadrature="midpoint", integration="reduced")
         problem.add_kernel(model, **options)
 
     # At x = 0: pinned (w = 0, M = 0) or clamped (w = 0, rotation = 0)
@@ -220,7 +220,7 @@ def test_reduced_integration_removes_shear_locking():
     # The same model again, but with the shear term integrated fully
     s = stiffness(0.0)
     mesh = dualmesh.generate_line_mesh(start=0.0, end=length / 2, num_elements=8)
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     for name in ("axial_disp", "deflection", "rotation"):
         problem.add_variable(name)
     for variable in ("axial_disp", "deflection", "rotation"):
@@ -229,12 +229,12 @@ def test_reduced_integration_removes_shear_locking():
             variable=variable,
             axial_displacement="axial_disp",
             transverse_displacement="deflection",
-            rotation="rotation",
-            extensional_stiffness=s.extensional,
+            section_rotation="rotation",
+            axial_stiffness=s.extensional,
             coupling_stiffness=s.coupling,
             bending_stiffness=s.bending,
             shear_stiffness=s.shear,
-            transverse_load=distributed_load,
+            line_load=distributed_load,
         )
     problem.add_boundary_condition(
         "Dirichlet",
@@ -286,7 +286,7 @@ def test_table_7_6_1_nonlinear_pinned_beam(load, reference):
     reduced_bending = s.bending - s.coupling**2 / s.extensional
     models = ("beam_Timoshenko_displacement", "beam_Euler-Bernoulli_mixed", "beam_Timoshenko_mixed")
     for model, expected in zip(models, reference):
-        problem, _ = beam_problem(model, 16, von_karman=True, load=load)
+        problem, _ = beam_problem(model, 16, kinematics="von_Karman", load=load)
         problem.solve()
         normalized = problem.values("deflection")[-1] * reduced_bending / length**4 * 10
         assert normalized == pytest.approx(expected, abs=1.1e-4)
@@ -296,9 +296,9 @@ def test_nonlinear_beam_direct_iteration_with_acceleration():
     """Direct iteration with the book's acceleration parameter beta = 0.35."""
     s = stiffness(0.0)
     reduced_bending = s.bending - s.coupling**2 / s.extensional
-    problem, _ = beam_problem("beam_Euler-Bernoulli_mixed", 16, von_karman=True, load=10.0)
+    problem, _ = beam_problem("beam_Euler-Bernoulli_mixed", 16, kinematics="von_Karman", load=10.0)
     problem.solve(
-        nonlinear_solver="picard",
+        nonlinear_solver="Picard",
         relaxation=0.35,
     )
     normalized = problem.values("deflection")[-1] * reduced_bending / length**4 * 10

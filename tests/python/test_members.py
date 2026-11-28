@@ -9,17 +9,42 @@ the closed forms of a tripod and a hanging bar."""
 from __future__ import annotations
 
 import math
+import tempfile
+from pathlib import Path
 
 import dualmesh
 import numpy
 import pytest
 from dualmesh._core import InputError
+from helpers import on_mesh
 
 methods = ["FEM", "DMCDM"]
 rotation = numpy.array(
     [[math.cos(0.4), 0, math.sin(0.4)], [0, 1, 0], [-math.sin(0.4), 0, math.cos(0.4)]]
 ) @ numpy.array([[1, 0, 0], [0, math.cos(1.1), -math.sin(1.1)], [0, math.sin(1.1), math.cos(1.1)]])
-shell_variables = ["disp_x", "disp_y", "disp_z", "rotation_x", "rotation_y", "rotation_z"]
+
+
+def at_points(solution, field, points):
+    """The values of a field at the nodes nearest to `points`, one row per point."""
+    nodes = solution.coordinates(field)
+    points = numpy.atleast_2d(points)
+    nearest = [
+        int(numpy.argmin(numpy.linalg.norm(nodes - point[: nodes.shape[1]], axis=1)))
+        for point in points
+    ]
+    return solution.field(field)[nearest]
+
+
+# A flat surface mesh in three dimensions, the shell of the three tests below, stays a plane
+# mesh when the input reads it from a file, so these tests build it on the engine.
+shell_variables = [
+    "displacement_x",
+    "displacement_y",
+    "displacement_z",
+    "rotation_x",
+    "rotation_y",
+    "rotation_z",
+]
 
 
 def clamped_shell(points, method, load, thickness=0.01):
@@ -30,14 +55,14 @@ def clamped_shell(points, method, load, thickness=0.01):
     flat = numpy.asarray(plane.points())[:, :2]
     edge = [n for n, (x, y) in enumerate(flat) if min(x, y, 1 - x, 1 - y) < 1e-12]
     mesh.add_nodeset("edge", edge)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     shell = problem.add_physics(
         "solid_mechanics",
         formulation="shell",
-        youngs_modulus=2e11,
-        poissons_ratio=0.3,
+        Young_modulus=2e11,
+        Poisson_ratio=0.3,
         thickness=thickness,
-        body_force=list(load / thickness),
+        body_force_density=list(load / thickness),
     )
     for name in shell_variables:
         shell.add_boundary_condition(f"{name} = 0", boundary="edge")
@@ -53,32 +78,44 @@ def test_a_flat_shell_is_the_plate_and_stays_it_when_turned(method, thickness):
     it."""
     q = -1e3
     plane = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 6, 6)
-    problem = dualmesh.Problem(plane, method=method)
+    problem = dualmesh.engine.Problem(plane, method=method)
     plate = problem.add_physics(
         "solid_mechanics",
         formulation="plate",
-        youngs_modulus=2e11,
-        poissons_ratio=0.3,
+        Young_modulus=2e11,
+        Poisson_ratio=0.3,
         thickness=thickness,
-        transverse_load=q,
+        surface_load=q,
     )
-    for name in ["disp_x", "disp_y", "disp_z", "phi_x", "phi_y"]:
+    for name in [
+        "displacement_x",
+        "displacement_y",
+        "displacement_z",
+        "section_rotation_x",
+        "section_rotation_y",
+    ]:
         plate.add_boundary_condition(f"{name} = 0", boundary=["left", "right", "bottom", "top"])
     problem.solve(report="none")
-    w = problem.values("disp_z")
+    w = problem.values("displacement_z")
     points = numpy.c_[numpy.asarray(plane.points())[:, :2], numpy.zeros(plane.num_nodes)]
     flat, _ = clamped_shell(points, method, numpy.array([0, 0, q]), thickness)
     flat.solve(report="none")
-    assert flat.values("disp_z") == pytest.approx(w, rel=1e-9, abs=1e-12 * abs(w).max())
-    for name in ["disp_x", "disp_y", "rotation_z"]:
+    assert flat.values("displacement_z") == pytest.approx(w, rel=1e-9, abs=1e-12 * abs(w).max())
+    for name in ["displacement_x", "displacement_y", "rotation_z"]:
         assert numpy.abs(flat.values(name)).max() < 1e-12 * abs(w).max()
     # The plate's phi = beta = (theta_y, -theta_x).
     assert flat.values("rotation_y") == pytest.approx(
-        problem.values("phi_x"), abs=1e-9 * abs(problem.values("phi_x")).max()
+        problem.values("section_rotation_x"),
+        abs=1e-9 * abs(problem.values("section_rotation_x")).max(),
     )
     turned, _ = clamped_shell(points @ rotation.T, method, rotation @ [0, 0, q], thickness)
     turned.solve(report="none")
-    u = numpy.c_[[turned.values(n) for n in ("disp_x", "disp_y", "disp_z")]].T @ rotation
+    u = (
+        numpy.c_[
+            [turned.values(n) for n in ("displacement_x", "displacement_y", "displacement_z")]
+        ].T
+        @ rotation
+    )
     theta = (
         numpy.c_[[turned.values(n) for n in ("rotation_x", "rotation_y", "rotation_z")]].T
         @ rotation
@@ -120,49 +157,57 @@ def flat_shell_mesh(plane):
 @pytest.mark.parametrize("method", methods)
 def test_a_flat_graded_shell_is_the_graded_plate(method):
     """A cantilever strip of a graded section under a uniform pressure, in cylindrical bending
-    (v = 0 and phi_y = 0 on its long edges): the shell on the flat mesh gives the displacements
+    (v = 0 and section_rotation_y = 0 on its long edges): the shell on the flat mesh gives the displacements
     and rotations of the plate formulation, the membrane displacement that the coupling
     stiffness B makes included.  The field depends on x alone, so the drilling strain is zero and
     the two discretisations are the same."""
     H, q = 0.05, -1e4
     modulus = graded(bottom_modulus, top_modulus, H)
     plane = dualmesh.generate_rectangle_mesh(0, 2, 0, 0.5, 8, 2)
-    problem = dualmesh.Problem(plane, method=method)
+    problem = dualmesh.engine.Problem(plane, method=method)
     plate = problem.add_physics(
         "solid_mechanics",
         formulation="plate",
-        youngs_modulus=modulus,
-        poissons_ratio=0.3,
+        Young_modulus=modulus,
+        Poisson_ratio=0.3,
         thickness=H,
-        transverse_load=q,
+        surface_load=q,
     )
-    for name in ["disp_x", "disp_y", "disp_z", "phi_x", "phi_y"]:
+    for name in [
+        "displacement_x",
+        "displacement_y",
+        "displacement_z",
+        "section_rotation_x",
+        "section_rotation_y",
+    ]:
         plate.add_boundary_condition(f"{name} = 0", boundary="left")
-    for name in ["disp_y", "phi_y"]:
+    for name in ["displacement_y", "section_rotation_y"]:
         plate.add_boundary_condition(f"{name} = 0", boundary=["bottom", "top"])
     problem.solve(report="none")
-    shell_problem = dualmesh.Problem(flat_shell_mesh(plane), method=method)
+    shell_problem = dualmesh.engine.Problem(flat_shell_mesh(plane), method=method)
     shell = shell_problem.add_physics(
         "solid_mechanics",
         formulation="shell",
-        youngs_modulus=modulus,
-        poissons_ratio=0.3,
+        Young_modulus=modulus,
+        Poisson_ratio=0.3,
         thickness=H,
-        body_force=[0.0, 0.0, q / H],
+        body_force_density=[0.0, 0.0, q / H],
     )
     for name in shell_variables:
         shell.add_boundary_condition(f"{name} = 0", boundary="left")
-    for name in ["disp_y", "rotation_x"]:
+    for name in ["displacement_y", "rotation_x"]:
         shell.add_boundary_condition(f"{name} = 0", boundary=["bottom", "top"])
     shell_problem.solve(report="none")
-    w, u = problem.values("disp_z"), problem.values("disp_x")
+    w, u = problem.values("displacement_z"), problem.values("displacement_x")
     # The coupling stiffness B moves the mid-surface in its plane.
     assert numpy.abs(u).max() > 1e-3 * numpy.abs(w).max()
     scale = numpy.abs(w).max()
-    assert shell_problem.values("disp_z") == pytest.approx(w, rel=1e-9, abs=1e-12 * scale)
-    assert shell_problem.values("disp_x") == pytest.approx(u, rel=1e-9, abs=1e-12 * scale)
+    assert shell_problem.values("displacement_z") == pytest.approx(w, rel=1e-9, abs=1e-12 * scale)
+    assert shell_problem.values("displacement_x") == pytest.approx(u, rel=1e-9, abs=1e-12 * scale)
     assert shell_problem.values("rotation_y") == pytest.approx(
-        problem.values("phi_x"), rel=1e-9, abs=1e-12 * numpy.abs(problem.values("phi_x")).max()
+        problem.values("section_rotation_x"),
+        rel=1e-9,
+        abs=1e-12 * numpy.abs(problem.values("section_rotation_x")).max(),
     )
 
 
@@ -199,14 +244,14 @@ def test_a_heated_graded_flat_shell_bends_as_the_plate_and_the_closed_form(metho
     walls = ["left", "right", "bottom", "top"]
 
     def heated(mesh, formulation, conditions):
-        problem = dualmesh.Problem(mesh, method=method)
+        problem = dualmesh.engine.Problem(mesh, method=method)
         heat = problem.add_physics("heat_conduction", thermal_conductivity=50.0)
         heat.add_boundary_condition("temperature = T1", boundary=walls, T1=t1)
         solid = problem.add_physics(
             "solid_mechanics",
             formulation=formulation,
-            youngs_modulus=modulus,
-            poissons_ratio=nu,
+            Young_modulus=modulus,
+            Poisson_ratio=nu,
             thickness=H,
         )
         for condition, boundary in conditions:
@@ -222,21 +267,21 @@ def test_a_heated_graded_flat_shell_bends_as_the_plate_and_the_closed_form(metho
         plane,
         "plate",
         [
-            ("disp_x = 0", "left"),
-            ("disp_z = 0", "left"),
-            ("phi_x = 0", "left"),
-            ("disp_y = 0", long_edges),
-            ("phi_y = 0", long_edges),
+            ("displacement_x = 0", "left"),
+            ("displacement_z = 0", "left"),
+            ("section_rotation_x = 0", "left"),
+            ("displacement_y = 0", long_edges),
+            ("section_rotation_y = 0", long_edges),
         ],
     )
     shell = heated(
         flat_shell_mesh(plane),
         "shell",
         [
-            ("disp_x = 0", "left"),
-            ("disp_z = 0", "left"),
+            ("displacement_x = 0", "left"),
+            ("displacement_z = 0", "left"),
             ("rotation_y = 0", "left"),
-            ("disp_y = 0", long_edges),
+            ("displacement_y = 0", long_edges),
             ("rotation_x = 0", long_edges),
         ],
     )
@@ -255,10 +300,12 @@ def test_a_heated_graded_flat_shell_bends_as_the_plate_and_the_closed_form(metho
     # The bending is of the order of the stretching, so the check of w is not one of zero.
     assert abs(k) * H > 0.1 * abs(e0)
     for problem in (plate, shell):
-        assert problem.values("disp_x") == pytest.approx(e0 * x, rel=1e-8, abs=1e-12 * abs(e0))
-        assert numpy.abs(problem.values("disp_y")).max() < 1e-9 * abs(e0)
-        assert problem.values("disp_z") == pytest.approx(w, rel=1e-8, abs=1e-12 * abs(k))
-    assert plate.values("phi_x") == pytest.approx(k * x, rel=1e-8, abs=1e-12 * abs(k))
+        assert problem.values("displacement_x") == pytest.approx(
+            e0 * x, rel=1e-8, abs=1e-12 * abs(e0)
+        )
+        assert numpy.abs(problem.values("displacement_y")).max() < 1e-9 * abs(e0)
+        assert problem.values("displacement_z") == pytest.approx(w, rel=1e-8, abs=1e-12 * abs(k))
+    assert plate.values("section_rotation_x") == pytest.approx(k * x, rel=1e-8, abs=1e-12 * abs(k))
     assert shell.values("rotation_y") == pytest.approx(k * x, rel=1e-8, abs=1e-12 * abs(k))
     for name in ["rotation_x", "rotation_z"]:
         assert numpy.abs(shell.values(name)).max() < 1e-9 * abs(k)
@@ -273,23 +320,23 @@ def scordelis_lo(n, method):
     mesh = dualmesh.generate_cylinder_surface_mesh(
         radius=R, length=L / 2, arc_angle=80.0, num_elements=[2 * n, n]
     )
-    problem = dualmesh.Problem(mesh, method=method)
-    shell = problem.add_physics(
-        "solid_mechanics",
-        formulation="shell",
-        youngs_modulus=4.32e8,
-        poissons_ratio=0.0,
-        thickness=h,
-        body_force=[0, 0, -90 / h],
-    )
-    shell.add_boundary_condition("disp_x = 0", boundary="near_curved_edge")
-    shell.add_boundary_condition("disp_z = 0", boundary="near_curved_edge")
-    for condition in ("disp_y = 0", "rotation_x = 0", "rotation_z = 0"):
-        shell.add_boundary_condition(condition, boundary="far_curved_edge")
-    problem.solve(report="none")
+    with tempfile.TemporaryDirectory() as folder:
+        roof = on_mesh(mesh, Path(folder) / "roof.msh")
+        roof.method(method)
+        roof.physics("solid_mechanics", formulation="shell", thickness=f"{h} m")
+        roof.properties(
+            Young_modulus="4.32e8 Pa",
+            Poisson_ratio=0,
+            body_force_density=["0 N/m^3", "0 N/m^3", f"{-90 / h} N/m^3"],
+        )
+        roof.boundary_conditions("near_curved_edge", displacement_x="0 m", displacement_z="0 m")
+        roof.boundary_conditions(
+            "far_curved_edge", displacement_y="0 m", rotation_x="0 rad", rotation_z="0 rad"
+        )
+        solution = roof.solve(report="none")
     angle = math.radians(40)
-    node = problem.node_at([R * math.sin(angle), L / 2, R * math.cos(angle)])
-    return -problem.values("disp_z")[node] / 0.3024
+    edge = at_points(solution, "displacement", [R * math.sin(angle), L / 2, R * math.cos(angle)])
+    return -edge[0, 2] / 0.3024
 
 
 @pytest.mark.parametrize("method, at_16", [("FEM", 0.99), ("DMCDM", 0.98)])
@@ -303,7 +350,7 @@ def test_the_scordelis_lo_roof_converges_to_its_reference(method, at_16):
     assert ratios[2] > at_16
 
 
-def pinched_cylinder(n, method):
+def pinched_cylinder(path, n, method):
     """The pinched cylinder: radius 300, length 600, thickness 3, on rigid diaphragms at its
     ends, pinched by two opposite unit forces at mid-length; an eighth of it with three planes
     of symmetry, so a quarter of a force at the top.  The displacement under the force is
@@ -326,33 +373,32 @@ def pinched_cylinder(n, method):
         ("z_plane", lambda x, y, z: abs(z) < 1e-6),
     ):
         mesh.add_sideset_by_predicate(name, test)
-    problem = dualmesh.Problem(mesh, method=method)
-    shell = problem.add_physics(
-        "solid_mechanics",
-        formulation="shell",
-        youngs_modulus=3e6,
-        poissons_ratio=0.3,
-        thickness=3.0,
-    )
+    cylinder = on_mesh(mesh, path)
+    cylinder.method(method)
+    cylinder.physics("solid_mechanics", formulation="shell", thickness="3 m")
+    cylinder.properties(Young_modulus="3e6 Pa", Poisson_ratio=0.3)
     for boundary, conditions in (
-        ("end", ("disp_x", "disp_z", "rotation_y")),
-        ("middle", ("disp_y", "rotation_x", "rotation_z")),
-        ("x_plane", ("disp_x", "rotation_y", "rotation_z")),
-        ("z_plane", ("disp_z", "rotation_x", "rotation_y")),
+        ("end", ("displacement_x", "displacement_z", "rotation_y")),
+        ("middle", ("displacement_y", "rotation_x", "rotation_z")),
+        ("x_plane", ("displacement_x", "rotation_y", "rotation_z")),
+        ("z_plane", ("displacement_z", "rotation_x", "rotation_y")),
     ):
-        for name in conditions:
-            shell.add_boundary_condition(f"{name} = 0", boundary=boundary)
-    problem.add_point_source(variable="disp_z", value=-0.25, points=[[0.0, L / 2, R]])
-    problem.solve(report="none")
-    return -problem.values("disp_z")[problem.node_at([0.0, L / 2, R])] / 1.8248e-5
+        cylinder.boundary_conditions(
+            boundary,
+            **{name: "0 m" if name.startswith("displacement") else "0 rad" for name in conditions},
+        )
+    top = [0.0, L / 2, R]
+    cylinder.loads(point_loads=[{"point": [f"{c} m" for c in top], "force_z": "-0.25 N"}])
+    solution = cylinder.solve(report="none")
+    return -at_points(solution, "displacement", top)[0, 2] / 1.8248e-5
 
 
 @pytest.mark.parametrize("method, at_32", [("FEM", 0.995), ("DMCDM", 0.99)])
-def test_the_pinched_cylinder_converges_to_its_reference(method, at_32):
+def test_the_pinched_cylinder_converges_to_its_reference(tmp_path, method, at_32):
     """From below, as a bending-dominated shell does on flat facets: 0.35, 0.73, 0.93 and 0.997
     of the reference on 4, 8, 16 and 32 elements a side (FEM), 0.32, 0.71, 0.92 and 0.993
     (DMCDM)."""
-    ratios = [pinched_cylinder(n, method) for n in (8, 16, 32)]
+    ratios = [pinched_cylinder(tmp_path / f"cylinder_{n}.msh", n, method) for n in (8, 16, 32)]
     assert ratios[0] < ratios[1] < ratios[2] < 1.0
     assert ratios[2] > at_32
 
@@ -362,22 +408,23 @@ def test_a_tripod_carries_its_load_by_axial_forces(method):
     """Three bars from the apex (0, 0, H) to feet unequally spaced on a circle of radius a, a
     load P down at the apex, the whole turned in space: the bar forces are those of the statics
     of the apex, every bar is compressed, each shortens by N L / EA, and each support pushes on
-    the body along its bar with its bar's force."""
+    the body along its bar with its bar's force. The input reads no boundary at a point of a mesh
+    file of bars, so this test holds each foot on the engine."""
     H, a, P, ea = 1.0, 0.75, 1e4, 2e11 * 1e-4
     feet = [[a * math.cos(phi), a * math.sin(phi), 0.0] for phi in (0.3, 0.3 + 2.1, 0.3 + 4.0)]
     points = numpy.array([[0.0, 0.0, H]] + feet) @ rotation.T
     mesh = dualmesh.mesh_from_arrays(points, [("Edge2", numpy.array([[0, 1], [0, 2], [0, 3]]))])
     for k in range(3):
         mesh.add_nodeset(f"foot_{k}", [k + 1])
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     truss = problem.add_physics(
-        "solid_mechanics", formulation="truss", youngs_modulus=2e11, cross_section={"area": 1e-4}
+        "solid_mechanics", formulation="truss", Young_modulus=2e11, cross_section={"area": 1e-4}
     )
     for k in range(3):
         truss.add_boundary_condition("fixed", boundary=f"foot_{k}")
     load = rotation @ [0.0, 0.0, -P]
-    for d, name in enumerate(("disp_x", "disp_y", "disp_z")):
-        problem.add_point_source(variable=name, value=float(load[d]), points=[list(points[0])])
+    for d, name in enumerate(("displacement_x", "displacement_y", "displacement_z")):
+        problem.add_point_source(variable=name, source=float(load[d]), points=[list(points[0])])
     problem.solve(report="none")
     # The statics of the apex: sum of N_k d_k = -load, with d_k from the apex to foot k.
     directions = numpy.array(
@@ -389,7 +436,9 @@ def test_a_tripod_carries_its_load_by_axial_forces(method):
     tension = numpy.linalg.solve(directions.T, -load)
     lengths = numpy.array([numpy.linalg.norm(points[k + 1] - points[0]) for k in range(3)])
     stretch = tension * lengths / ea
-    apex = numpy.array([problem.values(n)[0] for n in ("disp_x", "disp_y", "disp_z")])
+    apex = numpy.array(
+        [problem.values(n)[0] for n in ("displacement_x", "displacement_y", "displacement_z")]
+    )
     # The apex moves so that each bar stretches by its N L / EA: -directions . apex = stretch.
     assert -directions @ apex == pytest.approx(stretch, rel=1e-10)
     # The support pushes on the body along the bar, and the three hold the load.
@@ -407,38 +456,36 @@ def test_a_hanging_bar_stretches_under_its_weight(method):
     +x: the displacement is rho g (2 L x - x^2) / (2 E), exact at the nodes, and the support
     carries rho g A L."""
     L, E, A, w = 2.0, 2e11, 3e-4, 7.8e4
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=L, num_elements=8)
-    problem = dualmesh.Problem(mesh, method=method)
-    truss = problem.add_physics(
-        "solid_mechanics",
-        formulation="truss",
-        youngs_modulus=E,
-        cross_section={"area": A},
-        body_force=[w],
+    bar = dualmesh.Problem({"mesh": {"segment": {"length": f"{L} m", "cells": 8}}})
+    bar.method(method)
+    bar.physics("solid_mechanics", formulation="truss", cross_section={"area": f"{A} m^2"})
+    bar.properties(Young_modulus=f"{E} Pa", body_force_density=[f"{w} N/m^3"])
+    bar.boundary_conditions("left", displacement_x="0 m")
+    bar.postprocessors("support", flow="traction_x", boundary="left")
+    solution = bar.solve(report="none")
+    x = solution.coordinates("displacement")[:, 0]
+    assert solution.field("displacement")[:, 0] == pytest.approx(
+        w * (2 * L * x - x**2) / (2 * E), rel=1e-9
     )
-    truss.add_boundary_condition("disp_x = 0", boundary="left")
-    problem.solve(report="none")
-    x = numpy.asarray(mesh.points())[:, 0]
-    assert problem.values("disp_x") == pytest.approx(w * (2 * L * x - x**2) / (2 * E), rel=1e-9)
-    assert truss.reaction_force("left")["x"] == pytest.approx(-w * A * L, rel=1e-10)
+    assert solution.postprocessor("support")[-1] == pytest.approx(-w * A * L, rel=1e-10)
 
 
 def test_the_input_of_the_members_is_checked():
     line = dualmesh.mesh_from_arrays(
         numpy.array([[0.0, 0.0], [1.0, 1.0]]), [("Edge2", numpy.array([[0, 1]]))]
     )
-    problem = dualmesh.Problem(line)
+    problem = dualmesh.engine.Problem(line)
     with pytest.raises(InputError, match="give formulation='truss'"):
-        problem.add_physics("solid_mechanics", youngs_modulus=1.0)
+        problem.add_physics("solid_mechanics", Young_modulus=1.0)
     with pytest.raises(InputError, match=r"cross_section=\{'area': A\}"):
-        dualmesh.Problem(line).add_physics(
-            "solid_mechanics", formulation="truss", youngs_modulus=1.0
+        dualmesh.engine.Problem(line).add_physics(
+            "solid_mechanics", formulation="truss", Young_modulus=1.0
         )
-    with pytest.raises(InputError, match="static, and takes no .*plasticity"):
-        dualmesh.Problem(line).add_physics(
+    with pytest.raises(InputError, match="linear elastic, and takes no .*plasticity"):
+        dualmesh.engine.Problem(line).add_physics(
             "solid_mechanics",
             formulation="truss",
-            youngs_modulus=1.0,
+            Young_modulus=1.0,
             cross_section={"area": 1.0},
             plasticity={"yield_stress": 1.0},
         )
@@ -446,8 +493,61 @@ def test_the_input_of_the_members_is_checked():
         radius=1.0, length=1.0, arc_angle=90.0, num_elements=[2, 2]
     )
     with pytest.raises(InputError, match="give formulation='shell'"):
-        dualmesh.Problem(surface).add_physics("solid_mechanics", youngs_modulus=1.0)
+        dualmesh.engine.Problem(surface).add_physics("solid_mechanics", Young_modulus=1.0)
     with pytest.raises(InputError, match="give the shell's thickness"):
-        dualmesh.Problem(surface).add_physics(
-            "solid_mechanics", formulation="shell", youngs_modulus=1.0, poissons_ratio=0.3
+        dualmesh.engine.Problem(surface).add_physics(
+            "solid_mechanics", formulation="shell", Young_modulus=1.0, Poisson_ratio=0.3
         )
+
+
+def test_a_shell_vibrates_as_the_plate():
+    """A flat square shell of side a = 1 m and thickness h = 1 cm, simply supported on its four
+    sides with the rotation along each side held (the hard support, which a plate of Mindlin
+    needs to reach the closed form): its first frequency is that of Kirchhoff,
+    omega_11 = 2 pi^2 / a^2 sqrt(D / (rho h)) with D = E h^3 / (12 (1 - nu^2)), within the error
+    of the mesh, and its inertia, rho h for the displacements and rho h^3 / 12 for the rotations,
+    is that of the plate, so the two take the same frequencies."""
+    a, h, E, nu, rho, n = 1.0, 0.01, 2e11, 0.3, 7800.0, 32
+    shell_problem = dualmesh.engine.Problem(
+        flat_shell_mesh(dualmesh.generate_rectangle_mesh(0, a, 0, a, n, n))
+    )
+    shell = shell_problem.add_physics(
+        "solid_mechanics",
+        formulation="shell",
+        Young_modulus=E,
+        Poisson_ratio=nu,
+        thickness=h,
+        density=rho,
+    )
+    plate_problem = dualmesh.engine.Problem(dualmesh.generate_rectangle_mesh(0, a, 0, a, n, n))
+    plate = plate_problem.add_physics(
+        "solid_mechanics",
+        formulation="plate",
+        Young_modulus=E,
+        Poisson_ratio=nu,
+        thickness=h,
+        density=rho,
+    )
+    held = ["displacement_x = 0", "displacement_y = 0", "displacement_z = 0"]
+    # The rotation along a side of constant x turns about x: rotation_x of the shell and
+    # section_rotation_y, the slope along y, of the plate.
+    for side, shell_rotation, plate_rotation in (
+        ("left", "rotation_x", "section_rotation_y"),
+        ("right", "rotation_x", "section_rotation_y"),
+        ("bottom", "rotation_y", "section_rotation_x"),
+        ("top", "rotation_y", "section_rotation_x"),
+    ):
+        shell.add_boundary_condition(
+            [*held, "rotation_z = 0", f"{shell_rotation} = 0"], boundary=side
+        )
+        plate.add_boundary_condition([*held, f"{plate_rotation} = 0"], boundary=side)
+
+    def frequencies(problem):
+        result = problem.solve_eigenvalue(count=2, near=0.0, report="none")
+        return numpy.sort(numpy.abs(numpy.imag(result.eigenvalues)))
+
+    stiffness = E * h**3 / (12 * (1 - nu**2))
+    exact = 2 * numpy.pi**2 / a**2 * numpy.sqrt(stiffness / (rho * h))
+    of_shell = frequencies(shell_problem)
+    assert of_shell[0] == pytest.approx(exact, rel=1e-3)
+    assert of_shell == pytest.approx(frequencies(plate_problem), rel=1e-9)

@@ -69,7 +69,7 @@ def corner_solution(x, y):
 
 
 def corner_problem(mesh):
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_boundary_condition(
@@ -132,7 +132,7 @@ def test_refinement_leaves_no_hanging_node():
         return 1.0 + 2.0 * x - 3.0 * y
 
     for method in ("dmcdm", "fem"):
-        problem = dualmesh.Problem(mesh, method=method)
+        problem = dualmesh.engine.Problem(mesh, method=method)
         problem.add_variable("u")
         problem.add_kernel("diffusion", variable="u")
         problem.add_boundary_condition(
@@ -195,7 +195,7 @@ def test_the_indicator_vanishes_for_a_field_the_elements_represent_exactly():
     estimator that did not do this would refine a mesh that is already
     perfect."""
     mesh = unit_square(4, "Tri3")
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_boundary_condition(
@@ -210,7 +210,7 @@ def test_the_indicator_vanishes_for_a_field_the_elements_represent_exactly():
 
 def indicator_of_nodal_values(mesh, field):
     """The indicator of the variable u whose nodal values are field(x, y)."""
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.initialize()
@@ -356,7 +356,7 @@ def test_adaptive_refinement_beats_uniform_refinement_at_a_re_entrant_corner():
         corner_problem,
         start,
         "u",
-        num_cycles=12,
+        cycles=12,
         marker=lambda indicators: dualmesh.mark_by_error_fraction(indicators, 0.4),
         callback=record,
         report="none",
@@ -381,8 +381,8 @@ def test_the_input_adapts_the_mesh_to_a_corner_where_the_boundary_temperature_ju
     loop of mesh_adaptivity refines there, by bisection of triangles or by subdivision of
     quadrilaterals with hanging nodes, and the temperature stays between the two boundary values,
     as the maximum principle of conduction requires."""
-    plate = dualmesh.problem(
-        mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": cell_type}}
+    plate = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": cell_type}}}
     )
     plate.physics("heat_conduction")
     plate.properties(thermal_conductivity="45 W/(m*K)")
@@ -409,8 +409,8 @@ def test_a_transient_run_adapts_the_mesh_to_the_front_that_enters_from_a_heated_
     front about sqrt(alpha t) = 0.15 m deep after 2000 s.  The mesh adapts every two steps, the
     run goes on from each new mesh to the end time, the history of the post-processors runs on
     across the meshes, and the temperature stays between 300 K and 400 K."""
-    plate = dualmesh.problem(
-        mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": "triangle"}}
+    plate = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": "triangle"}}}
     )
     plate.physics("heat_conduction")
     plate.properties(
@@ -420,13 +420,13 @@ def test_a_transient_run_adapts_the_mesh_to_the_front_that_enters_from_a_heated_
     )
     plate.initial_conditions(temperature="300 K")
     plate.boundary_conditions("left", temperature="400 K")
-    plate.time(end_time="2000 s", initial_time_step="100 s", step_control={"by": "fixed"})
-    plate.postprocessor("peak", maximum="temperature")
+    plate.time(end_time="2000 s", time_step="100 s", step_control={"by": "fixed"})
+    plate.postprocessors("peak", maximum="temperature")
     plate.mesh_adaptivity(
         field="temperature",
         refine_fraction=0.5,
         coarsen_fraction=0.05,
-        interval=2,
+        step_interval=2,
         maximum_refinement_level=3,
     )
     solution = plate.solve(report="none")
@@ -450,20 +450,25 @@ def test_a_plate_pulled_by_a_traction_keeps_its_momentum_through_the_adapted_mes
     which carries the displacement and the velocity as the same functions, so the mean stays
     exact.  A run that went on from rest on each new mesh would lose the momentum."""
     sigma, rho, end_time = 1e6, 7850.0, 2e-4
-    plate = dualmesh.problem(
-        mesh={"rectangle": {"size": ["1 m", "0.25 m"], "cells": [8, 2], "cell_type": cell_type}}
+    plate = dualmesh.Problem(
+        {
+            "mesh": {
+                "rectangle": {"size": ["1 m", "0.25 m"], "cells": [8, 2], "cell_type": cell_type}
+            }
+        }
     )
     plate.physics("solid_mechanics", formulation="plane_strain")
     plate.properties(Young_modulus="200 GPa", Poisson_ratio=0.3, density=f"{rho} kg/m^3")
     plate.boundary_conditions("bottom", displacement_y="0 m")
     plate.boundary_conditions("right", traction=[f"{sigma} Pa", "0 Pa"])
-    plate.time(end_time=f"{end_time} s", initial_time_step="2e-5 s", step_control={"by": "fixed"})
-    plate.postprocessor("mean", average="displacement_x")
+    plate.initial_conditions(displacement=["0 m", "0 m"], displacement_rate=["0 m/s", "0 m/s"])
+    plate.time(end_time=f"{end_time} s", time_step="2e-5 s", step_control={"by": "fixed"})
+    plate.postprocessors("mean", average="displacement_x")
     plate.mesh_adaptivity(
         field="displacement",
         refine_fraction=0.5,
         coarsen_fraction=0.0,
-        interval=2,
+        step_interval=2,
         maximum_refinement_level=2,
     )
     solution = plate.solve(report="none")
@@ -486,16 +491,16 @@ def test_a_body_falling_under_its_weight_keeps_its_velocity_across_a_change_of_m
     g, rho, t_1, t_2, dt = 9.81, 7850.0, 0.01, 0.02, 0.002
 
     def falling(mesh):
-        problem = dualmesh.Problem(mesh)
+        problem = dualmesh.engine.Problem(mesh)
         solid = problem.add_physics(
             "solid_mechanics",
             formulation="plane_strain",
-            youngs_modulus=200e9,
-            poissons_ratio=0.3,
+            Young_modulus=200e9,
+            Poisson_ratio=0.3,
             density=rho,
-            body_force=[0.0, -rho * g],
+            body_force_density=[0.0, -rho * g],
         )
-        solid.add_boundary_condition("disp_x = 0", boundary="left")
+        solid.add_boundary_condition("displacement_x = 0", boundary="left")
         return problem
 
     hierarchy = _Hierarchy(
@@ -503,10 +508,10 @@ def test_a_body_falling_under_its_weight_keeps_its_velocity_across_a_change_of_m
     )
     first = falling(hierarchy.mesh())
     first.solve_transient(end_time=t_1, time_step=dt, report="none")
-    reached = {name: first.gathered_values(name) for name in ("disp_x", "disp_y")}
+    reached = {name: first.gathered_values(name) for name in ("displacement_x", "displacement_y")}
     velocity = first.gathered_velocities()
-    assert set(velocity) == {"disp_x", "disp_y"}
-    assert velocity["disp_y"] == pytest.approx(-g * t_1, rel=1e-6)
+    assert set(velocity) == {"displacement_x", "displacement_y"}
+    assert velocity["displacement_y"] == pytest.approx(-g * t_1, rel=1e-6)
     cells = hierarchy.mesh().num_elements
     assert hierarchy.adapt(numpy.ones(cells, bool), numpy.zeros(cells, bool), 1)
 
@@ -516,9 +521,9 @@ def test_a_body_falling_under_its_weight_keeps_its_velocity_across_a_change_of_m
     second.set_gathered_velocities({name: hierarchy.transfer(v) for name, v in velocity.items()})
     second.solve_transient(end_time=t_2, start_time=t_1, time_step=dt, report="none")
     assert hierarchy.mesh().num_elements > cells
-    assert second.gathered_values("disp_y") == pytest.approx(-0.5 * g * t_2**2, rel=1e-6)
-    assert second.gathered_velocities()["disp_y"] == pytest.approx(-g * t_2, rel=1e-6)
-    assert numpy.abs(second.gathered_values("disp_x")).max() < 1e-9 * 0.5 * g * t_2**2
+    assert second.gathered_values("displacement_y") == pytest.approx(-0.5 * g * t_2**2, rel=1e-6)
+    assert second.gathered_velocities()["displacement_y"] == pytest.approx(-g * t_2, rel=1e-6)
+    assert numpy.abs(second.gathered_values("displacement_x")).max() < 1e-9 * 0.5 * g * t_2**2
 
 
 def test_DMCDM_keeps_the_heat_of_an_insulated_plate_through_refinement_and_coarsening():
@@ -532,13 +537,13 @@ def test_DMCDM_keeps_the_heat_of_an_insulated_plate_through_refinement_and_coars
     from dualmesh.adaptivity import _Hierarchy
 
     def plate(mesh):
-        problem = dualmesh.Problem(mesh, method="DMCDM")
+        problem = dualmesh.engine.Problem(mesh, method="DMCDM")
         problem.add_physics(
             "heat_conduction",
             thermal_conductivity=1.0,
             density=2.0,
-            specific_heat=3.0,
-            initial_condition="1 + x*(1 - x)*y",
+            specific_heat_capacity=3.0,
+            initial_condition="1 + [1 K/m^3]*x*(1 - x)*y",
         )
         return problem
 
@@ -603,12 +608,12 @@ def test_the_transient_loop_follows_a_spreading_front_and_keeps_the_heat_of_an_i
     end_time, heat_exact = 0.015, 6.0 * 350.0
 
     def plate(mesh):
-        problem = dualmesh.Problem(mesh, method="DMCDM")
+        problem = dualmesh.engine.Problem(mesh, method="DMCDM")
         problem.add_physics(
             "heat_conduction",
             thermal_conductivity=1.0,
             density=2.0,
-            specific_heat=3.0,
+            specific_heat_capacity=3.0,
             initial_condition="350 + 50*tanh((x - 0.5)/0.01)",
         )
         return problem
@@ -624,14 +629,14 @@ def test_the_transient_loop_follows_a_spreading_front_and_keeps_the_heat_of_an_i
         "temperature",
         end_time=end_time,
         time_step=end_time / 10,
-        interval=2,
+        step_interval=2,
         coarsen_fraction=0.05,
         maximum_refinement_level=2,
         callback=lambda _interval, problem, _indicators: heats.append(
             6.0 * problem.integrate("temperature")
         ),
         report="none",
-        time_stepper="fixed",
+        step_control={"by": "fixed"},
     )
     assert result.times[-1] == pytest.approx(end_time)
     assert len(heats) == len(result.num_elements) > 2
@@ -730,7 +735,7 @@ def test_hanging_nodes_pass_the_patch_test(method, dimension):
     gradient of a linear field is exact in both.  The Laplace equation with linear boundary values
     gives the linear field exactly, at the hanging nodes too."""
     mesh = hanging_cells(dimension)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_boundary_condition(
@@ -752,10 +757,10 @@ def test_the_source_leaves_through_the_boundary_with_hanging_nodes(method, dimen
     source in it, 1, to round-off, with the control domains of DMCDM tiling the domain across the
     hanging nodes, and the constrained basis of FEM summing to one."""
     mesh = hanging_cells(dimension)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
-    problem.add_kernel("body_force", variable="u", value=1.0)
+    problem.add_kernel("body_force", variable="u", source=1.0)
     problem.add_boundary_condition("Dirichlet", mesh.sideset_names(), variable="u", value=0.0)
     problem.solve(report="none")
     flows = {}
@@ -772,7 +777,7 @@ def test_refinement_moves_the_new_nodes_of_a_curved_side_onto_its_curve(element_
     mesh = dualmesh.generate_annulus_mesh(0.5, 1.0, 2, 8, 0.0, 90.0, element_type=element_type)
 
     def build(mesh):
-        problem = dualmesh.Problem(mesh)
+        problem = dualmesh.engine.Problem(mesh)
         problem.add_variable("u")
         problem.add_kernel("diffusion", variable="u")
         problem.add_boundary_condition("Dirichlet", "outer", variable="u", value=0.0)
@@ -787,7 +792,7 @@ def test_refinement_moves_the_new_nodes_of_a_curved_side_onto_its_curve(element_
         build,
         mesh,
         "u",
-        num_cycles=4,
+        cycles=4,
         marker=lambda indicators: numpy.ones(len(indicators), dtype=bool),
         report="none",
         boundaries={"outer": onto_circle},

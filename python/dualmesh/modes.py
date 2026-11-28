@@ -48,7 +48,8 @@ from dataclasses import dataclass, field
 
 import numpy
 
-from .tables import ResultTables, Table
+from .console import quantities, section
+from .tables import ResultTables, Table, printed_number
 
 __all__ = ["EigenmodesResult", "solve_modes"]
 
@@ -106,21 +107,23 @@ class EigenmodesResult(ResultTables):
             for k, (value, norm) in enumerate(zip(self.eigenvalues, self.residual_norms))
         ]
         columns = ["mode", "eigenvalue_real", "eigenvalue_imaginary", "relative_residual"]
-        return {"eigenvalues": Table(columns, ["", "", "", ""], rows, title="Eigenvalues")}
+        return {
+            "eigenvalues": Table(
+                columns, ["", "", "", ""], rows, title="Eigenvalues", digits=[6, 6, 6, 2]
+            )
+        }
 
     def summary(self) -> str:
-        head = Table(
-            ["quantity", "value"],
-            None,
-            [
-                ["modes", len(self.eigenvalues)],
-                ["closest to", f"{self.near:g}"],
-                ["dependence on the eigenvalue", "quadratic" if self.quadratic else "linear"],
-                ["unknowns", self.num_dofs],
-            ],
-            title="Eigenvalue study",
+        rows = [
+            ["modes", str(len(self.eigenvalues)), ""],
+            ["closest to", printed_number(float(self.near), 6), ""],
+            ["dependence on the eigenvalue", "quadratic" if self.quadratic else "linear", ""],
+        ]
+        table = self.tables["eigenvalues"]
+        modes = Table(table.names, table.units, table.rows, digits=table.digits).format()
+        return "\n".join(
+            [section("Eigenvalue study", quantities(rows)), section("Eigenvalues", modes)]
         )
-        return "\n\n".join([head.format(), self.tables["eigenvalues"].format()])
 
     def __str__(self) -> str:
         return self.summary()
@@ -165,10 +168,10 @@ def _restriction(mask):
     return index, restrict
 
 
-def _arnoldi_count(num_modes: int, size: int) -> int:
+def _arnoldi_count(count: int, size: int) -> int:
     """The number of eigenvalues that the Arnoldi iteration computes: more than asked, so that a
     repeated eigenvalue is found with its multiplicity."""
-    return min(max(2 * num_modes, num_modes + 5), size - 2)
+    return min(max(2 * count, count + 5), size - 2)
 
 
 def _normalised(x):
@@ -291,14 +294,14 @@ def _eigenproblem(pencil: _Pencil) -> _Eigenproblem:
     return _Eigenproblem(A, B, **kind, time_scale=time_scale)
 
 
-def _eigenpairs(form: _Eigenproblem, num_modes: int, near: float, tolerance: float):
-    """The num_modes eigenvalues lambda closest to near, closest first, by shift-invert Arnoldi
+def _eigenpairs(form: _Eigenproblem, count: int, near: float, relative_tolerance: float):
+    """The count eigenvalues lambda closest to near, closest first, by shift-invert Arnoldi
     iteration, and their eigenvectors."""
     import scipy.sparse.linalg as linalg
 
     A, B, time_scale = form.A, form.B, form.time_scale
     size = A.shape[0]
-    count = _arnoldi_count(num_modes, size)
+    arnoldi_count = _arnoldi_count(count, size)
     # The undamped problem is solved for mu = lambda^2. A vibration has mu = -omega^2, so the
     # shift is -near^2. Another undamped problem has the shift near^2.
     if form.undamped:
@@ -307,7 +310,7 @@ def _eigenpairs(form: _Eigenproblem, num_modes: int, near: float, tolerance: flo
         shift = near / time_scale
     factor = linalg.splu((A - shift * B).tocsc())
     shifted = linalg.LinearOperator((size, size), matvec=lambda v: factor.solve(B @ v), dtype=float)
-    mu, vectors = linalg.eigs(shifted, k=count, which="LM", tol=tolerance)
+    mu, vectors = linalg.eigs(shifted, k=arnoldi_count, which="LM", tol=relative_tolerance)
     eigenvalues = (shift + 1.0 / mu) * time_scale
     # The value that the eigenvalues are closest to: i near for a vibration, near otherwise.
     target = 1j * near if form.vibration else near
@@ -322,7 +325,7 @@ def _eigenpairs(form: _Eigenproblem, num_modes: int, near: float, tolerance: flo
         else:
             flip = numpy.abs(-roots - near) < numpy.abs(roots - near)
         eigenvalues = numpy.where(flip, -roots, roots)
-    order = numpy.argsort(numpy.abs(eigenvalues - target))[:num_modes]
+    order = numpy.argsort(numpy.abs(eigenvalues - target))[:count]
     eigenvalues, vectors = eigenvalues[order], vectors[:, order]
     if not numpy.iscomplexobj(eigenvalues) or numpy.all(
         numpy.abs(numpy.imag(eigenvalues)) <= _REAL_TOLERANCE * numpy.abs(eigenvalues)
@@ -345,22 +348,22 @@ def _mode_residual(pencil: _Pencil, value, x) -> float:
 
 
 def solve_modes(
-    problem, num_modes: int = 1, near: float = 0.0, tolerance: float = 1.0e-10
+    problem, count: int = 1, near: float = 0.0, relative_tolerance: float = 1.0e-10
 ) -> EigenmodesResult:
-    """See :meth:`dualmesh.Problem.solve_eigenvalue`."""
+    """See :meth:`dualmesh.engine.Problem.solve_eigenvalue`."""
     if problem.is_distributed:
         raise ValueError("solve_modes: the eigenvalue study runs on one process at present.")
-    if num_modes < 1:
-        raise ValueError("solve_modes: num_modes must be at least 1.")
+    if count < 1:
+        raise ValueError("solve_modes: count must be at least 1.")
     problem.initialize()
     pencil = _pencil(problem)
     form = _eigenproblem(pencil)
     n = pencil.K.shape[0]
-    if num_modes > form.A.shape[0] - 2:
+    if count > form.A.shape[0] - 2:
         raise ValueError(
-            f"solve_modes: num_modes is {num_modes}, and the problem has {n} free unknowns. Ask for fewer modes."
+            f"solve_modes: count is {count}, and the problem has {n} free unknowns. Ask for fewer modes."
         )
-    eigenvalues, vectors = _eigenpairs(form, num_modes, near, tolerance)
+    eigenvalues, vectors = _eigenpairs(form, count, near, relative_tolerance)
     names = list(problem._problem.variable_names())
     modes, residuals = [], []
     for k in range(len(eigenvalues)):
@@ -406,12 +409,18 @@ class BucklingResult(ResultTables):
         ]
         return {
             "load_factors": Table(
-                ["mode", "load_factor", "relative_residual"], ["", "", ""], rows, title="Buckling"
+                ["mode", "load_factor", "relative_residual"],
+                ["", "", ""],
+                rows,
+                title="Buckling",
+                digits=[6, 6, 2],
             )
         }
 
     def summary(self) -> str:
-        return self.tables["load_factors"].format()
+        table = self.tables["load_factors"]
+        factors = Table(table.names, table.units, table.rows, digits=table.digits).format()
+        return section("Buckling", factors)
 
     def to_dict(self) -> dict:
         return {
@@ -427,12 +436,12 @@ class BucklingResult(ResultTables):
         return self.summary()
 
 
-def solve_buckling(problem, num_modes: int = 1, tolerance: float = 1.0e-10) -> BucklingResult:
-    """See :meth:`dualmesh.Problem.solve_buckling`."""
+def solve_buckling(problem, count: int = 1, relative_tolerance: float = 1.0e-10) -> BucklingResult:
+    """See :meth:`dualmesh.engine.Problem.solve_buckling`."""
     import scipy.sparse.linalg as linalg
 
-    if num_modes < 1:
-        raise ValueError("solve_buckling: num_modes must be at least 1.")
+    if count < 1:
+        raise ValueError("solve_buckling: count must be at least 1.")
     if problem.is_distributed:
         raise ValueError("solve_buckling: the buckling study runs on one process at present.")
     problem.initialize()
@@ -447,22 +456,22 @@ def solve_buckling(problem, num_modes: int = 1, tolerance: float = 1.0e-10) -> B
     geometric = loaded - unloaded
     if _norm(geometric) <= 1e-9 * _norm(unloaded):
         raise ValueError(
-            "solve_buckling: the problem has no geometric stiffness at its solved state. Solve the load first, with large_deformation (a continuum) or von_karman (a plate or a beam)."
+            "solve_buckling: the problem has no geometric stiffness at its solved state. Solve the load first, with the kinematics finite (a continuum) or von_Karman (a plate or a beam)."
         )
     index, restrict = _restriction(mask)
     K = (restrict @ unloaded @ restrict.T).tocsc()
     G = (restrict @ geometric @ restrict.T).tocsc()
     n = K.shape[0]
-    if num_modes > n - 2:
+    if count > n - 2:
         raise ValueError(
-            f"solve_buckling: num_modes is {num_modes}, and the problem has {n} free unknowns."
+            f"solve_buckling: count is {count}, and the problem has {n} free unknowns."
         )
     # (K + lambda K_sigma) x = 0: with K factored, -K^-1 K_sigma x = x / lambda, whose largest
     # values are the smallest load factors.
     factor = linalg.splu(K)
     operator = linalg.LinearOperator((n, n), matvec=lambda v: -factor.solve(G @ v), dtype=float)
-    count = _arnoldi_count(num_modes, n)
-    inverse, vectors = linalg.eigs(operator, k=count, which="LR", tol=tolerance)
+    arnoldi_count = _arnoldi_count(count, n)
+    inverse, vectors = linalg.eigs(operator, k=arnoldi_count, which="LR", tol=relative_tolerance)
     # The unknowns on which K_sigma does not act have no load factor: round-off leaves their
     # values 1/lambda at about machine precision times the spectral radius of the operator, of
     # either sign.  Only a value above that is a load factor.
@@ -471,13 +480,13 @@ def solve_buckling(problem, num_modes: int = 1, tolerance: float = 1.0e-10) -> B
     ).max()
     keep = numpy.real(inverse) > 1e-10 * radius
     found = int(numpy.count_nonzero(keep))
-    if found < num_modes:
+    if found < count:
         raise ValueError(
-            f"solve_buckling: the solved state has {found} positive load factors, and num_modes asks for {num_modes}. Only a state under compression buckles at a positive multiple of its load, so solve a compressive load first, or ask for fewer modes."
+            f"solve_buckling: the solved state has {found} positive load factors, and count asks for {count}. Only a state under compression buckles at a positive multiple of its load, so solve a compressive load first, or ask for fewer modes."
         )
     factors = 1.0 / numpy.real(inverse[keep])
     vectors = numpy.real(vectors[:, keep])
-    order = numpy.argsort(factors)[:num_modes]
+    order = numpy.argsort(factors)[:count]
     factors, vectors = factors[order], vectors[:, order]
     names = list(problem._problem.variable_names())
     modes, residuals = [], []

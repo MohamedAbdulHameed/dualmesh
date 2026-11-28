@@ -108,8 +108,8 @@ def slab_temperature(x, primary_temperature, secondary_temperature, gap_end=B):
 
 
 def conduction_problem(mesh, method, coordinates="cartesian", distributed=False):
-    problem = dualmesh.Problem(
-        mesh, method=method, coordinates=coordinates, distributed=distributed
+    problem = dualmesh.engine.Problem(
+        mesh, method=method, coordinate_system=coordinates, distributed=distributed
     )
     problem.add_variable("temperature", initial_condition=t_cool)
     problem.add_kernel(
@@ -124,7 +124,7 @@ def conduction_problem(mesh, method, coordinates="cartesian", distributed=False)
         diffusivity=k_outer,
         block=["outer"],
     )
-    problem.add_kernel("body_force", variable="temperature", value=source, block=["inner"])
+    problem.add_kernel("body_force", variable="temperature", source=source, block=["inner"])
     problem.add_boundary_condition(
         "Dirichlet",
         "right",
@@ -140,9 +140,9 @@ def given_conductance_problem(
     problem = conduction_problem(mesh, method, coordinates)
     problem.add_boundary_condition(
         "gap_heat_transfer",
-        primary,
         variable="temperature",
-        secondary_boundary=[secondary],
+        primary=[primary],
+        secondary=[secondary],
         gap_conductance=conductance,
     )
     problem.solve()
@@ -246,7 +246,7 @@ t_hot, t_cold, emissivity_inner, emissivity_outer = 1000.0, 400.0, 0.8, 0.5
 
 def radiating_gap_problem(method, **emissivities):
     mesh = two_slabs(1, 4)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("temperature", initial_condition=0.5 * (t_hot + t_cold))
     for block, conductivity in (("inner", k_inner), ("outer", k_outer)):
         problem.add_kernel(
@@ -256,9 +256,9 @@ def radiating_gap_problem(method, **emissivities):
     problem.add_boundary_condition("Dirichlet", "right", variable="temperature", value=t_cold)
     problem.add_boundary_condition(
         "gap_heat_transfer",
-        "primary",
         variable="temperature",
-        secondary_boundary=["secondary"],
+        primary=["primary"],
+        secondary=["secondary"],
         **emissivities,
     )
     return problem
@@ -346,38 +346,38 @@ def test_the_contact_pressure_of_a_plane_problem_is_per_unit_area_at_any_thickne
         push - (B - A) = P (A + C - B) / E'
 
     and the displacements do not depend on h (the mortar contact is exact)."""
-    youngs_modulus, poissons_ratio, push = 2.0e11, 0.3, 7.0e-5
-    problem = dualmesh.Problem(two_slabs(2, 4, 2, 2), method="fem")
-    displacements = ["disp_x", "disp_y"]
+    Young_modulus, Poisson_ratio, push = 2.0e11, 0.3, 7.0e-5
+    problem = dualmesh.engine.Problem(two_slabs(2, 4, 2, 2), method="fem")
+    displacements = ["displacement_x", "displacement_y"]
     for name in displacements:
         problem.add_variable(name)
     problem.add_property(
         "small_strain_stress",
-        displacements=displacements,
+        displacement=displacements,
         formulation="plane_strain",
-        youngs_modulus=youngs_modulus,
-        poissons_ratio=poissons_ratio,
+        Young_modulus=Young_modulus,
+        Poisson_ratio=Poisson_ratio,
     )
-    problem.add_kernel("stress_divergence", displacements=displacements, thickness=thickness)
+    problem.add_kernel("stress_divergence", displacement=displacements, thickness=thickness)
     problem.add_variable("contact_pressure")
     problem.add_boundary_condition(
         "mortar_contact",
-        "secondary",
         variable="contact_pressure",
-        primary_boundary="primary",
-        displacements=displacements,
+        primary="primary",
+        secondary=["secondary"],
+        displacement=displacements,
         stiffness_scale=2.0e11 / 2.5e-3,
         thickness=thickness,
     )
-    problem.add_boundary_condition("Dirichlet", "left", variable="disp_x", value=0.0)
-    problem.add_boundary_condition("Dirichlet", "right", variable="disp_x", value=-push)
-    problem.add_boundary_condition("Dirichlet", "bottom", variable="disp_y", value=0.0)
+    problem.add_boundary_condition("Dirichlet", "left", variable="displacement_x", value=0.0)
+    problem.add_boundary_condition("Dirichlet", "right", variable="displacement_x", value=-push)
+    problem.add_boundary_condition("Dirichlet", "bottom", variable="displacement_y", value=0.0)
     problem.solve(report="none")
-    plane_strain_modulus = youngs_modulus / (1 - poissons_ratio**2)
+    plane_strain_modulus = Young_modulus / (1 - Poisson_ratio**2)
     pressure = (push - (B - A)) / ((A + C - B) / plane_strain_modulus)
     points = problem.node_coordinates()
     primary_nodes = numpy.abs(points[:, 0] - A) < 1e-12
-    assert problem.values("disp_x")[primary_nodes] == pytest.approx(
+    assert problem.values("displacement_x")[primary_nodes] == pytest.approx(
         -pressure * A / plane_strain_modulus, rel=1e-9
     )
 
@@ -388,25 +388,25 @@ def test_the_Jacobian_of_the_mortar_contact_agrees_with_finite_differences(close
     along the surfaces, and with the gap open or closed."""
     from test_Jacobian import compare, finite_difference_Jacobian
 
-    problem = dualmesh.Problem(two_slabs(2, 4, 2, 2), method="fem")
-    displacements = ["disp_x", "disp_y"]
+    problem = dualmesh.engine.Problem(two_slabs(2, 4, 2, 2), method="fem")
+    displacements = ["displacement_x", "displacement_y"]
     for name in displacements:
         problem.add_variable(name)
     problem.add_property(
         "small_strain_stress",
-        displacements=displacements,
+        displacement=displacements,
         formulation="plane_strain",
-        youngs_modulus=2.0e11,
-        poissons_ratio=0.3,
+        Young_modulus=2.0e11,
+        Poisson_ratio=0.3,
     )
-    problem.add_kernel("stress_divergence", displacements=displacements)
+    problem.add_kernel("stress_divergence", displacement=displacements)
     problem.add_variable("contact_pressure")
     problem.add_boundary_condition(
         "mortar_contact",
-        "secondary",
         variable="contact_pressure",
-        primary_boundary="primary",
-        displacements=displacements,
+        primary="primary",
+        secondary=["secondary"],
+        displacement=displacements,
         stiffness_scale=2.0e11 / 2.5e-3,
     )
     problem.initialize()
@@ -414,8 +414,8 @@ def test_the_Jacobian_of_the_mortar_contact_agrees_with_finite_differences(close
     x, y = points[:, 0], points[:, 1]
     # The outer slab moves towards the inner one by more than the gap width when closed.
     shift = (-7e-5 if closed else -2e-5) * (1.0 + 20.0 * y)
-    problem.set_values("disp_x", numpy.where(x > 0.5 * (A + B), shift, 1e-6 * y))
-    problem.set_values("disp_y", 1e-6 * x)
+    problem.set_values("displacement_x", numpy.where(x > 0.5 * (A + B), shift, 1e-6 * y))
+    problem.set_values("displacement_y", 1e-6 * x)
     # A contact pressure that varies along the surface, well inside the active set when closed.
     problem.set_values(
         "contact_pressure", numpy.where(x > 0.5 * (A + B), 3e7 * (1 + y / height), 0.0)

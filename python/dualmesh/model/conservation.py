@@ -29,9 +29,10 @@ general form of the engine, for FEM and DMCDM.
 
 import dataclasses
 
+from dualmesh import units
 from dualmesh._core import InputError
 from dualmesh.model import calculus, dimensions, graph
-from dualmesh.units import base
+from dualmesh.units import agrees, base, free_dimension
 
 dimension_error = dimensions.dimension_error
 # The number zero stands for a term the law does not have.
@@ -119,7 +120,28 @@ class conservation_law:
         rate_dimensions = self._term_rate_dimensions()
         self._check_state_rates()
         if rate_dimensions:
-            self._check_boundary_fluxes(next(iter(rate_dimensions.values())) * length)
+            self._check_boundary_fluxes(self.flux_dimension())
+
+    @staticmethod
+    def _rate_dimension(rate_dimensions: dict):
+        """The rate of the conserved amount: that of the first term whose dimension is not free,
+        or free when every term is free or there is none."""
+        concrete = [
+            rate for rate in rate_dimensions.values() if not isinstance(rate, free_dimension)
+        ]
+        return concrete[0] if concrete else units.free
+
+    def flux_dimension(self):
+        """The dimension of the flux of the law: that of its flux; for a flux that is absent or
+        free, the rate of the conserved amount that the other terms fix times a length; and
+        when no term fixes it, the dimension of the flux with each bare number that no term
+        constrains a pure number (`dimensions.resolved_dimension`)."""
+        if not is_absent(self.flux) and not isinstance(self.flux.dimension, free_dimension):
+            return self.flux.dimension
+        rate = self._rate_dimension(self._term_rate_dimensions())
+        if not isinstance(rate, free_dimension):
+            return rate * length
+        return dimensions.resolved_dimension(self.flux)
 
     def _check_states_read(self) -> None:
         """Raise InputError when a term or a boundary flux reads a state with no rate."""
@@ -169,7 +191,10 @@ class conservation_law:
                 f"conservation law '{self.name}' has no storage, inertia, flux, "
                 f"source or boundary flux"
             )
-        if len(set(rate_dimensions.values())) > 1:
+        concrete = {
+            rate for rate in rate_dimensions.values() if not isinstance(rate, free_dimension)
+        }
+        if len(concrete) > 1:
             listed = ", ".join(f"{part} gives {rate}" for part, rate in rate_dimensions.items())
             raise dimension_error(
                 f"conservation law '{self.name}': the terms disagree in dimension. The storage over time, "
@@ -186,7 +211,7 @@ class conservation_law:
                     f"conservation law '{self.name}': the rate of state '{state_node.name}' "
                     f"has rank {rate.rank}, but the state has rank {state_node.rank}"
                 )
-            if rate.dimension != state_node.dimension / time_dimension:
+            if not agrees(rate.dimension, state_node.dimension / time_dimension):
                 raise dimension_error(
                     f"conservation law '{self.name}': the rate of state '{state_node.name}' has the dimension "
                     f"{rate.dimension}, but the state over time has {state_node.dimension / time_dimension}"
@@ -204,7 +229,7 @@ class conservation_law:
                     f"conservation law '{self.name}': the boundary flux '{flux_name}' has rank "
                     f"{boundary_flux.rank}, but the unknown has rank {unknown_rank}"
                 )
-            if boundary_flux.dimension != flux_dimension:
+            if not agrees(boundary_flux.dimension, flux_dimension):
                 raise dimension_error(
                     f"conservation law '{self.name}': the boundary flux '{flux_name}' has the dimension "
                     f"{boundary_flux.dimension}, but the flux of the law has {flux_dimension}"

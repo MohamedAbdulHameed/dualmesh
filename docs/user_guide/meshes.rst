@@ -3,7 +3,7 @@ Meshes
 
 Every problem starts from a mesh of finite elements. This page shows how to make a mesh in the
 input, generate one in Python, build one from arrays, read one from a file, and name, transform
-and refine it before you give it to a :class:`~dualmesh.Problem`.
+and refine it before you give it to a :class:`~dualmesh.engine.Problem` of the developer layer.
 
 The finite element method (FEM) and the dual mesh control domain method (DMCDM) take the same
 mesh. DMCDM builds the control domain :math:`V_i` of each node :math:`i` from the elements around
@@ -16,8 +16,8 @@ the node, so you provide the elements alone.
 The mesh section of the input
 -----------------------------
 
-In a YAML or TOML case file, or in :func:`dualmesh.problem`, the ``mesh`` section takes exactly
-one of four forms. A generated mesh takes its sizes with their units:
+In a YAML or TOML case file, or in Python with ``mesh(...)`` of :class:`dualmesh.Problem`, the
+``mesh`` section takes exactly one of four forms. A generated mesh takes its sizes with their units:
 
 .. code-block:: yaml
 
@@ -41,11 +41,11 @@ This section comes from ``examples/heated_plate.yaml``. The four forms are:
 
 ``file``
    A mesh file. A relative path starts from the folder of the case file, or from the working
-   directory in :func:`dualmesh.problem`. A mesh file doesn't state
+   directory in :class:`dualmesh.Problem`. A mesh file doesn't state
    the unit of its coordinates, so you give it as ``length_unit``, for example ``length_unit:
-   mm``. The boundaries are the side sets of the file, and the regions are its named blocks.
+   mm``. The boundaries are the side sets of the file, and the blocks are its named element blocks.
 
-A generated mesh has one region, ``domain``. It starts at its ``origin``, the corner with the
+A generated mesh has one block, ``domain``. It starts at its ``origin``, the corner with the
 smallest coordinates, which is :math:`0\,\mathrm{m}` by default. Its ``grading`` along each axis
 is the ratio of the length of each cell to the one before it, 1 by default, a uniform mesh. The
 key ``coordinate_system`` is ``cartesian`` (the default) or ``axisymmetric``, in which the first
@@ -564,18 +564,17 @@ those names:
 
 .. code-block:: python
 
-   dualmesh.write_mesh(mesh, "two_blocks.vtu")
-   dualmesh.write_mesh(mesh, "two_blocks.msh", file_format="gmsh")
-   dualmesh.write_mesh(mesh, "with_field.vtu", temperature=numpy.linspace(0.0, 1.0, mesh.num_nodes))
+   dualmesh.write_mesh(mesh, "two_blocks.msh")
+   dualmesh.write_mesh(mesh, "with_field.msh", temperature=numpy.linspace(0.0, 1.0, mesh.num_nodes))
 
 To write the fields of a solved problem, use the methods of :doc:`output`.
 
-.. warning::
-
-   A mesh that you write and read back loses its blocks and its side sets.
-   :func:`~dualmesh.write_mesh` stores the block numbers as the cell data ``block``, which
-   :func:`~dualmesh.read_mesh` doesn't read, and it doesn't write side sets. Keep the script that
-   generates a mesh, or the original mesh file, as the definition of a mesh that you reuse.
+A mesh that you write and read back is the same mesh: :func:`~dualmesh.write_mesh` writes its
+blocks, with their names, and its side sets as the physical groups of Gmsh, which
+:func:`~dualmesh.read_mesh` reads, in a Gmsh file (``.msh``, format 2.2). A file of another
+format is refused, since it would lose the names of the groups. A node set that is not the nodes
+of a side set of its name is refused too, since a mesh file holds side sets only. To view the
+fields of a solve, write them with its output (:doc:`output`).
 
 .. _mesh-naming-boundaries:
 
@@ -637,7 +636,7 @@ parameter plane, name its edges and map it onto the domain:
    radii = numpy.hypot(*numpy.asarray(sector.points())[:, :2].T)
    print(round(radii.min(), 12), round(radii.max(), 12))  # 1.0 2.0
 
-.. warning::
+.. note::
 
    Promote a mesh to second order before you map it onto a curved domain.
    :meth:`~dualmesh.Mesh.second_order` places each added node at the midpoint of its edge, face
@@ -738,5 +737,6 @@ The method tests the sign of the Jacobian determinant at the centroid of each el
 repair a tangled element, whose Jacobian determinant changes sign inside it, because no order of
 the nodes repairs it. Correct a tangled element where you generate the mesh.
 
-With a mesh in hand, :doc:`problem_setup` attaches variables and physics to it, :doc:`solving`
-solves the problem and :doc:`output` reads the results.
+With a mesh in hand, :doc:`input` describes the problem on it, :doc:`solving` solves the
+problem and :doc:`output` reads the results. A mesh that you build in Python goes to a
+:class:`~dualmesh.engine.Problem` of the developer layer (see :doc:`problem_setup`).

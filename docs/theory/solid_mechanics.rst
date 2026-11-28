@@ -54,7 +54,7 @@ The code splits each equation between two objects.  The property object
 ``small_strain_stress`` (or ``finite_strain_stress``) computes the strain and
 the stress at every integration point from the displacement gradients.  The
 kernel ``stress_divergence`` reads the stress and assembles the flux of one
-displacement.  It takes the list ``displacements`` and finds the component
+displacement.  It takes the list ``displacement`` and finds the component
 :math:`i` of its equation from the place of its variable in that list.  One
 kernel serves every formulation and both the finite element method (FEM) and
 the dual mesh control domain method (DMCDM), because only the stress differs
@@ -62,10 +62,10 @@ between them.  The objects use the forward-mode automatic differentiation of
 the code, so the Newton Jacobian holds the exact derivative of the stress with
 respect to every unknown, including another field such as the temperature.
 
-The physics ``solid_mechanics`` creates the variables ``disp_x``, ``disp_y``
-and ``disp_z`` (``disp_r`` and ``disp_z`` in axisymmetric coordinates), one
+The physics ``solid_mechanics`` creates the variables ``displacement_x``, ``displacement_y``
+and ``displacement_z`` (``displacement_r`` and ``displacement_z`` in axisymmetric coordinates), one
 stress object, one ``stress_divergence`` kernel per component and, when
-``body_force`` is given, one ``body_force`` kernel per component.
+``body_force_density`` is given, one ``body_force`` kernel per component.
 
 Small strain
 ------------
@@ -98,7 +98,7 @@ components, such as
 The shear slots of a stress hold the tensor components.  The stress object
 declares the properties ``stress``, ``strain``, ``elastic_strain``,
 ``volumetric_strain`` (the trace of the strain, the change of volume per unit
-volume) and ``von_mises_stress``, which post-processors and output read.
+volume) and ``von_Mises_stress``, which post-processors and output read.
 
 Isotropic elasticity
 ~~~~~~~~~~~~~~~~~~~~
@@ -133,8 +133,8 @@ Poisson's ratio satisfies :math:`-1 < \nu < 1/2`, and :math:`\lambda` grows
 without bound as :math:`\nu` approaches :math:`1/2`.  Young's modulus and
 Poisson's ratio have no numerical default.  Each is a constant, a function or an
 expression of the fields and the coordinates.  When you leave one out, the
-stress object reads the property of the same name, ``youngs_modulus`` or
-``poissons_ratio``, which a property object declares.  In Voigt form the
+stress object reads the property of the same name, ``Young_modulus`` or
+``Poisson_ratio``, which a property object declares.  In Voigt form the
 shear rows of :eq:`solid-hooke` carry :math:`G`, because the shear slots of the
 strain hold engineering strains.
 
@@ -207,7 +207,7 @@ Axisymmetric
 the circumferential coordinate :math:`\theta` and which has no circumferential
 displacement.  The mesh is a section in the :math:`(r, z)` half-plane, with
 :math:`r \ge 0` the first coordinate.  The problem is created with
-``coordinates="axisymmetric"``, which gives every integral the measure
+``coordinate_system="axisymmetric"``, which gives every integral the measure
 :math:`2\pi r`.  The variables are the radial displacement :math:`u_r` and the
 axial displacement :math:`u_z`.
 
@@ -244,7 +244,7 @@ prescribe.
 
 At the object level, ``small_strain_stress`` also takes ``axisymmetric_1d``: a
 radial line through a long body of revolution in generalized plane strain, with
-the uniform axial strain given by its parameter ``axial_strain``.
+the uniform axial strain given by its parameter ``strain_zz``.
 
 Three dimensions
 ~~~~~~~~~~~~~~~~
@@ -255,8 +255,8 @@ displacements on a three-dimensional mesh and uses :eq:`solid-hooke` in full.
 Anisotropic elasticity
 ----------------------
 
-An orthotropic material takes three values each of ``youngs_modulus``
-(:math:`E_1, E_2, E_3`), ``poissons_ratio`` (:math:`\nu_{12}, \nu_{13},
+An orthotropic material takes three values each of ``Young_modulus``
+(:math:`E_1, E_2, E_3`), ``Poisson_ratio`` (:math:`\nu_{12}, \nu_{13},
 \nu_{23}`) and ``shear_modulus`` (:math:`G_{12}, G_{13}, G_{23}`) in its
 material axes 1, 2 and 3.  They form the compliance, in the Voigt order and with
 engineering shear strains,
@@ -273,7 +273,7 @@ whose inverse is the stiffness :math:`\mathbf{C}` (Pa), the
 :math:`6 \times 6` matrix of :math:`\boldsymbol{\sigma} = \mathbf{C}\,\boldsymbol{\varepsilon}_e`.
 The code refuses constants whose compliance is not positive definite, because
 they describe no stable material.  A fully anisotropic material gives
-:math:`\mathbf{C}` itself as ``stiffness``, in the material axes.
+:math:`\mathbf{C}` itself as ``elastic_stiffness``, in the material axes.
 
 The parameter ``orientation`` places the material axes.  In three dimensions it
 gives axes 1 and 2 as two vectors in the global axes, and axis 3 is their cross
@@ -338,8 +338,8 @@ that is uniform through the thickness into a thermal force and a thermal moment.
 Finite strain
 -------------
 
-With ``large_deformation=True``, or with a hyperelastic material, the equations
-account for the change of shape.  They hold on the undeformed mesh (the total
+With ``kinematics="finite"``, or with a ``strain_energy``, which is always at
+finite strain, the equations account for the change of shape.  They hold on the undeformed mesh (the total
 Lagrangian form).  The deformation gradient :math:`\mathbf{F}_d` (dimensionless)
 is taken with respect to the undeformed position :math:`\mathbf{X}` (m), and the
 equilibrium uses the first Piola-Kirchhoff stress :math:`\mathbf{P}` (Pa):
@@ -354,18 +354,18 @@ equilibrium uses the first Piola-Kirchhoff stress :math:`\mathbf{P}` (Pa):
 with :math:`J` the ratio of deformed to undeformed volume and
 :math:`\mathbf{f}_0` the body force per unit undeformed volume.  The property
 object ``finite_strain_stress`` declares :math:`\mathbf{P}` as
-``first_piola_kirchhoff_stress`` (nine components, row by row), which
+``first_Piola_Kirchhoff_stress`` (nine components, row by row), which
 ``stress_divergence`` reads.  It also declares ``deformation_gradient`` and
-``green_lagrange_strain``, the strain
+``Green_Lagrange_strain``, the strain
 :math:`\tfrac{1}{2}(\mathbf{F}_d^{\mathsf{T}}\mathbf{F}_d - \mathbf{I})`.
 ``stress`` holds the Cauchy stress and ``volumetric_strain`` holds
 :math:`J - 1`.  ``finite_strain_stress`` is available in plane strain,
 axisymmetric and three-dimensional problems, and in plane stress with a
 hyperelastic law (`Hyperelastic laws`_).
 
-The parameters ``elasticity`` and ``strain_energy`` choose the law.
+The parameter ``strain_energy`` chooses the law.
 
-- ``linear`` with ``large_deformation=True`` applies the rotated small strain of
+- Without ``strain_energy``, ``kinematics="finite"`` applies the rotated small strain of
   Hughes and Winget.  Over a step, with :math:`\Delta\mathbf{F}_d` the change of
   :math:`\mathbf{F}_d` and :math:`\mathbf{F}_{d,1/2}` its midpoint value, the
   increment gradient :math:`\mathbf{L} = \Delta\mathbf{F}_d\,\mathbf{F}_{d,1/2}^{-1}`
@@ -386,11 +386,11 @@ The parameters ``elasticity`` and ``strain_energy`` choose the law.
   back stresses of kinematic hardening rotate with :math:`\mathbf{Q}`.  This law
   suits materials whose elastic strains stay small while their total strains
   are large, such as metals and ceramics.
-- ``neo-Hookean``, ``Saint_Venant_Kirchhoff`` and an energy given as
-  ``strain_energy`` are hyperelastic laws, exact for any deformation
-  (`Hyperelastic laws`_).  A hyperelastic law has no creep or plasticity.
+- ``strain_energy`` set to ``neo-Hookean``, to ``Saint_Venant_Kirchhoff`` or to
+  an energy given as an expression is a hyperelastic law, exact for any
+  deformation (`Hyperelastic laws`_).  A hyperelastic law has no creep or plasticity.
 
-A ``pressure`` at finite strain acts on the deformed surface.  Per unit
+A ``surface_pressure`` at finite strain acts on the deformed surface.  Per unit
 undeformed area its traction is
 :math:`-p\,J\,\mathbf{F}_d^{-\mathsf{T}}\mathbf{N}` (Nanson's relation), with
 :math:`p` the pressure (Pa) and :math:`\mathbf{N}` the undeformed outward
@@ -434,7 +434,7 @@ times the undeformed volume, so the energy per undeformed volume is
    \mathbf{P} = \frac{\partial \psi_0}{\partial \mathbf{F}_d}
    = J_{\mathrm{eig}}\,\mathbf{P}_e\,\mathbf{F}_{\mathrm{eig}}^{-\mathsf{T}} .
 
-The law is one of three.
+``strain_energy`` takes one of three laws.
 
 - ``neo-Hookean``, the compressible neo-Hookean energy of Simo and Hughes,
   with :math:`G` and :math:`\lambda` those of :eq:`solid-hooke`:
@@ -452,7 +452,7 @@ The law is one of three.
      \psi = \frac{\lambda}{2}\,(\operatorname{tr}\mathbf{E}_e)^2
      + G\,\operatorname{tr}(\mathbf{E}_e^2) .
 
-- ``strain_energy``, an expression of ``I_C``, ``trace_C_squared``, ``J``
+- An expression of ``I_C``, ``trace_C_squared``, ``J``
   (that is :math:`J_e`), ``shear_modulus`` (:math:`G`) and
   ``first_Lame_parameter`` (:math:`\lambda`).  The code takes its gradient
   :math:`g_k` and its Hessian :math:`H_{km}` by the five arguments
@@ -613,7 +613,7 @@ same problem, and the automatic differentiation carries
 :math:`J \le 0` is inadmissible: Newton's method shortens its step there, or
 the step is cut.
 
-**Pressure.**  A pressure :math:`p` (Pa) acts on the deformed boundary.
+**Surface pressure.**  A ``surface_pressure`` :math:`p` (Pa) acts on the deformed boundary.
 Nanson's relation :math:`\mathbf{n}\,\mathrm{d}a = J\,\mathbf{F}_d^{-\mathsf{T}}\mathbf{N}\,\mathrm{d}A`
 carries it to the undeformed boundary, with :math:`\mathbf{n}` and
 :math:`\mathrm{d}a` the outward unit normal and the area of the deformed
@@ -649,7 +649,8 @@ of a step, :math:`\alpha_f = \rho_\infty/(1 + \rho_\infty)` (dimensionless),
 and :math:`\rho_\infty` the spectral radius of `Dynamics`_.  In the input,
 the initial displacement is a constant or a formula of the coordinates, and
 the initial velocity is zero.  At the object level, the ``initial_condition``
-of ``solid_mechanics`` also gives the initial velocity.
+of ``solid_mechanics`` also gives the initial velocity, its key
+``displacement_rate``.
 
 Creep and plasticity
 --------------------
@@ -667,10 +668,10 @@ temperature of a ``thermal_expansion`` coupling.
 Creep
 ~~~~~
 
-The parameter ``creep`` gives the equivalent creep strain rate
-:math:`\dot{\bar\varepsilon}_c` (:math:`\mathrm{1/s}`) as an expression of
-``von_mises_stress`` (Pa), ``temperature`` (K), ``grain_size`` (m), the time
-``t`` (s) and ``equivalent_creep_strain``, with named constants.  The creep
+The key ``creep_rate`` of the parameter ``creep`` gives the equivalent creep
+strain rate :math:`\dot{\bar\varepsilon}_c` (:math:`\mathrm{1/s}`) as an expression of
+``von_Mises_stress`` (Pa), ``temperature`` (K), ``grain_size`` (m), the time
+``t`` (s) and ``equivalent_creep_strain``, with the named ``constants``.  The creep
 strain flows along the deviatoric stress
 :math:`\operatorname{dev}\boldsymbol{\sigma}`, the stress less its mean.  With
 :math:`\sigma_{\mathrm{eq}} = \sqrt{\tfrac{3}{2}\operatorname{dev}\boldsymbol{\sigma} :
@@ -695,7 +696,7 @@ J2 plasticity
 ~~~~~~~~~~~~~
 
 J2 plasticity yields on the second invariant of the deviatoric stress, through
-the von Mises stress.  The parameter ``plasticity`` gives the yield stress
+the von Mises stress.  The key ``yield_stress`` of the parameter ``plasticity`` gives the yield stress
 :math:`\sigma_y` (Pa) as an
 expression of ``equivalent_plastic_strain`` and ``temperature``, which sets the
 isotropic hardening.  A number is perfect plasticity, and any hardening law that
@@ -718,7 +719,8 @@ surface.  Each back stress follows the law of Armstrong and Frederick,
    - \gamma_k\,\mathbf{X}_k\,\mathrm{d}\bar\varepsilon_p ,
 
 with :math:`C_k` its modulus (Pa) and :math:`\gamma_k` its dynamic recovery
-(dimensionless), given as ``kinematic_hardening`` ``{"C": [...], "gamma": [...]}``.
+(dimensionless), given as the lists ``kinematic_hardening_moduli`` and
+``dynamic_recovery``.
 Several back stresses make the Chaboche model, and :math:`\gamma_k = 0` makes
 Prager's linear hardening.  The backward Euler step with
 :math:`a_k = 1/(1 + \gamma_k\Delta\bar\varepsilon_p)` makes the relative stress
@@ -745,7 +747,7 @@ not available.
 Anisotropic creep and plasticity
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The key ``hill`` of ``creep`` or ``plasticity`` gives Hill's six coefficients
+The key ``Hill_coefficients`` of ``creep`` or ``plasticity`` gives Hill's six coefficients
 :math:`\mathcal{F}, \mathcal{G}, \mathcal{H}, \mathcal{L}, \mathcal{M},
 \mathcal{N}` (dimensionless) in the material axes.  They define the equivalent
 stress :math:`\sigma_{\mathrm{eq}} = \sqrt{\boldsymbol{\sigma}\cdot\mathbf{Y}\boldsymbol{\sigma}}`,
@@ -779,7 +781,9 @@ Viscoelasticity
 ---------------
 
 The parameter ``viscoelasticity`` makes a generalized Maxwell material:
-branches that add to the long-term moduli :math:`E` and :math:`\nu`.  A shear
+branches that add to the long-term moduli :math:`E` and :math:`\nu`.  Its keys
+``viscous_shear_moduli`` and ``viscous_shear_times`` list the shear branches,
+and ``viscous_bulk_moduli`` and ``viscous_bulk_times`` the bulk branches.  A shear
 branch of modulus :math:`G_i` (Pa) and relaxation time :math:`\tau_i` (s)
 carries the deviatoric stress :math:`\boldsymbol{\sigma}_i` (Pa), which relaxes
 as
@@ -834,11 +838,12 @@ crack free of traction.
 Phase-field fracture
 ~~~~~~~~~~~~~~~~~~~~
 
-The parameter ``phase_field_fracture`` adds the damage field
+The parameter ``phase_field_fracture``, a mapping, adds the damage field
 :math:`d` (dimensionless, 0 intact and 1 broken) of the second
-Ambrosio-Tortorelli model (AT2), with the toughness :math:`G_c`
-(:math:`\mathrm{J/m^2}`, ``toughness``) and the width of the diffuse crack
-:math:`\ell` (m, ``length``).  The split of Miehe divides the elastic energy by
+Ambrosio-Tortorelli model (AT2), with the fracture energy :math:`G_c`
+(:math:`\mathrm{J/m^2}`, ``fracture_energy``), the critical energy release
+rate, and the width of the diffuse crack :math:`\ell` (m,
+``phase_field_length``), its two keys.  The split of Miehe divides the elastic energy by
 the signs of the principal strains :math:`\varepsilon_k` and of the trace,
 
 .. math::
@@ -903,9 +908,9 @@ Wohlmuth on the weighted slip.
 Cohesive zones
 ~~~~~~~~~~~~~~
 
-The condition ``cohesive`` bonds two surfaces that coincide at the start, with
-the ``strength`` :math:`\sigma_c` (Pa) and the ``toughness`` :math:`G_c`
-(:math:`\mathrm{J/m^2}`).  The code pairs the points of the two surfaces once,
+The condition ``cohesive_zone`` bonds two surfaces that coincide at the start,
+with the ``cohesive_strength`` :math:`\sigma_c` (Pa) and the
+``fracture_energy`` :math:`G_c` (:math:`\mathrm{J/m^2}`).  The code pairs the points of the two surfaces once,
 on the undeformed surfaces.  The separation of a pair,
 :math:`\boldsymbol{\delta} = \mathbf{x}_p - \mathbf{x}_s` (m), has the normal
 part :math:`\delta_n` and the tangential part :math:`\delta_t`, and the traction
@@ -915,7 +920,8 @@ on the secondary surface is
 
    \mathbf{t} = K_c\,(1 - D_c)\,\boldsymbol{\delta} ,
 
-with :math:`K_c` the stiffness of the bond (:math:`\mathrm{Pa/m}`) and
+with :math:`K_c` the stiffness of the bond, ``cohesive_stiffness``
+(:math:`\mathrm{Pa/m}`), and
 :math:`D_c` its damage.  A closing normal part, :math:`\delta_n < 0`, keeps the
 full stiffness, so the surfaces do not pass through each other.  The damage
 grows with the largest effective opening reached,
@@ -941,18 +947,19 @@ A ``density`` adds the inertia :math:`\rho\,\partial^2\mathbf{u}/\partial t^2`
 of :eq:`solid-momentum`.  A transient solve integrates it by the generalized-alpha
 method of Chung and Hulbert [ChungHulbert1993]_, or by the average acceleration
 rule of Newmark, the ``time_scheme`` ``"Newmark"`` of
-:meth:`~dualmesh.Problem.solve_transient`.  The parameter ``spectral_radius``
+:meth:`~dualmesh.engine.Problem.solve_transient`.  The parameter ``spectral_radius``
 :math:`\rho_\infty` of the generalized-alpha method sets the damping of the
 modes that the mesh cannot resolve, from 0 to 1, with the default 0.75.
 :doc:`nonlinear_and_time` states both schemes.  An eigenvalue study takes the
 density for the natural frequencies.  The parameter ``initial_condition`` gives
-the initial ``displacement`` and ``velocity``, and the default is a body
-undeformed and at rest.
+the initial ``displacement`` and ``displacement_rate``, and the default is a
+body undeformed and at rest.
 
 The parameter ``damping`` adds Rayleigh damping
 :math:`a\,\mathbf{M} + b\,\mathbf{K}`, with :math:`\mathbf{M}` the mass matrix,
 :math:`\mathbf{K}` the elastic stiffness at small strain, :math:`a`
-(:math:`\mathrm{1/s}`, ``mass``) and :math:`b` (s, ``stiffness``).  The mass
+(:math:`\mathrm{1/s}`, ``Rayleigh_mass_coefficient``) and :math:`b` (s,
+``Rayleigh_stiffness_coefficient``), the keys of ``damping``.  The mass
 part is a first time derivative with the coefficient :math:`a\rho`.  The
 stiffness part is the kernel ``stiffness_damping``, the flux of the stress rate
 :math:`b\,\mathbf{C}\,\dot{\boldsymbol{\varepsilon}}` of the velocity of the
@@ -975,7 +982,7 @@ needs no input.
   inclined or curved face and leaves the tangential displacements free.  The
   normal force at each node is a Lagrange multiplier, and the normal of a node
   is the mean of the normals of its sides, weighted by their areas.
-- ``rotation`` turns a boundary by an ``angle`` (rad) about an axis through a
+- ``rigid_rotation`` turns a boundary by an ``angle`` (rad) about an axis through a
   ``center``.  At small strain it prescribes
   :math:`\mathbf{u} = \vartheta\,\mathbf{k}\times(\mathbf{x} - \mathbf{c})`, with
   :math:`\vartheta` the angle, :math:`\mathbf{k}` the unit axis and
@@ -985,8 +992,9 @@ needs no input.
   unit area.  A positive value acts along the positive axis of that variable
   whichever way the outward normal points.  ``total_force`` gives the total
   force instead, spread uniformly over the area of the boundary.
-- ``pressure`` gives the traction :math:`t_i = -p\,n_i`.  A positive pressure
-  presses inward, and a negative one is a suction.
+- ``surface_pressure``, the object ``pressure``, gives the traction
+  :math:`t_i = -p\,n_i`.  A positive pressure presses inward, and a negative
+  one is a suction.
 - ``torque`` applies a torque :math:`M_t` (N m) as the traction
   :math:`M_t\,\mathbf{k}\times\mathbf{r}/J_p` of the torsion of a circular shaft,
   with :math:`\mathbf{r} = \mathbf{x} - \mathbf{c}` and
@@ -997,7 +1005,7 @@ needs no input.
   unbounded, so the stress next to it depends on the mesh, while the
   displacements away from it converge.
 
-``rotation`` and ``torque`` act in plane strain, plane stress and
+``rigid_rotation`` and ``torque`` act in plane strain, plane stress and
 three-dimensional problems.
 
 Reactions
@@ -1037,33 +1045,37 @@ A beam, a plate or a shell is a three-dimensional elastic body whose
 displacement through the thickness is restricted, and whose equations are
 integrated through it.  The code writes every model as a system of
 second-order equations in the balance-law form, which DMCDM requires.  The
-models are linear elastic at small strain, with the option ``von_karman`` of
-moderately large deflections for beams and plates.  The theories of beams and
+models are linear elastic at small strain, with ``kinematics="von_Karman"``
+for the moderately large deflections of beams and plates.  The theories of beams and
 plates are those of [ReddyBeams2022]_ and [ReddyPlates2007]_, and their dual
 mesh forms those of [Reddy2024]_.
 
 Sections
 ~~~~~~~~
 
-A section is given by its material, ``youngs_modulus`` and ``poissons_ratio``
+A section is given by its material, ``Young_modulus`` and ``Poisson_ratio``
 with the ``thickness`` :math:`H` of a plate or the ``cross_section`` of a beam,
-or by its section stiffnesses for a laminated or graded section:
+or by its section stiffnesses for a laminated or graded section.  A beam and a
+plate name each stiffness apart, since a plate stiffness is per unit width and
+has its own unit:
 
-- :math:`A`, ``extensional_stiffness`` (N), the integral of :math:`E` over the
-  section,
-- :math:`B`, ``coupling_stiffness`` (N m), the integral of :math:`E\,z`, zero for
-  a section symmetric about its mid-surface,
-- :math:`D`, ``bending_stiffness`` (:math:`\mathrm{N\,m^2}`), the integral of
-  :math:`E\,z^2`,
-- :math:`S`, ``shear_stiffness`` (N), the transverse shear stiffness
-  :math:`K_s G A`.
+- :math:`A`, the integral of :math:`E` over the section: ``axial_stiffness``
+  (N) of a beam, ``membrane_stiffness`` (:math:`\mathrm{N/m}`) of a plate,
+- :math:`B`, the integral of :math:`E\,z`, zero for a section symmetric about
+  its mid-surface: ``coupling_stiffness`` (N m) of a beam,
+  ``membrane_bending_coupling`` (N) of a plate,
+- :math:`D`, the integral of :math:`E\,z^2`: ``bending_stiffness``
+  (:math:`\mathrm{N\,m^2}`) of a beam, ``flexural_rigidity`` (N m) of a plate,
+- :math:`S`, the transverse shear stiffness :math:`K_s G A`:
+  ``shear_stiffness`` (N) of a beam, ``transverse_shear_stiffness``
+  (:math:`\mathrm{N/m}`) of a plate.
 
 Here :math:`z` (m) is the position through the thickness from the mid-surface,
 and :math:`K_s` (dimensionless) is the shear correction factor, 5/6 by default.
 Plate stiffnesses are per unit width and carry the factor
 :math:`1/(1-\nu^2)`.  Poisson's ratio :math:`\nu` has no default where it
 enters the law of a section: every plate and circular plate needs
-``poissons_ratio``, and so does a Timoshenko beam given by its material, whose
+``Poisson_ratio``, and so does a Timoshenko beam given by its material, whose
 shear modulus is :math:`G = E/[2(1+\nu)]`.  An Euler-Bernoulli beam, and a beam
 given by its section stiffnesses, do not use it.  A section given by its
 material integrates the law at Gauss points through the thickness, so :math:`E(z)` gives a functionally graded
@@ -1073,15 +1085,19 @@ the thermal stress :math:`E\alpha(T - T_0)` (:math:`E\alpha(T - T_0)/(1 - \nu)`
 in a plate) and of its moment about the mid-surface, so :math:`\alpha(z)`
 bends a free section.  Beams, plates and shells integrate one section law.  A
 beam section is ``{"width": ..., "height": ...}``, a rectangle, or
-``{"area": ..., "second_moment": ...}``, and a Timoshenko beam of the second
-form needs its ``shear_correction``.
+``{"area": ..., "second_moment_of_area": ...}``, and a Timoshenko beam of the second
+form needs its ``shear_correction_factor``.
 
 The shear terms of the models with shear deformation are integrated at the
 centre of each element, which keeps thin beams and plates from locking.  The
-loads are the ``transverse_load`` :math:`q` (per unit length of a beam or unit
-area of a plate), the ``axial_load`` :math:`\bar f` of a beam (the radial load of a
-circular plate), the ``in_plane_load`` :math:`(\bar f_x, \bar f_y)` of a plate, and the
-Winkler ``foundation_modulus`` :math:`c_f`.
+loads of a beam are the ``line_load`` :math:`q` and the ``axial_line_load``
+:math:`\bar f`, both in :math:`\mathrm{N/m}`, on a Winkler foundation of
+``foundation_stiffness`` :math:`c_f` (:math:`\mathrm{N/m^2}`).  The loads of a
+plate are the ``surface_load`` :math:`q` and the ``in_plane_load``, both in
+:math:`\mathrm{N/m^2}`, on a Winkler foundation of ``foundation_modulus``
+:math:`c_f` (:math:`\mathrm{N/m^3}`).  The ``in_plane_load`` is
+:math:`(\bar f_x, \bar f_y)` on a plate and the radial load :math:`\bar f` on a
+circular plate.
 
 Beams
 ~~~~~
@@ -1089,10 +1105,12 @@ Beams
 ``formulation="beam"`` takes a one-dimensional mesh of ``Edge2`` elements along
 :math:`x`, the axial displacement :math:`u` and the deflection :math:`w`.  With
 the axial strain :math:`\varepsilon_0 = u' + \tfrac{1}{2}w'^2`, where the prime
-is :math:`\mathrm{d}/\mathrm{d}x` and the square term belongs to the von Kármán
-option, the theories are:
+is :math:`\mathrm{d}/\mathrm{d}x` and the square term belongs to
+``kinematics="von_Karman"``, the theories are:
 
-- Euler-Bernoulli (the default) and Timoshenko in the mixed form, with the
+- Euler-Bernoulli (the default of :class:`dualmesh.engine.Problem`, where the
+  input takes Timoshenko unless its ``theory`` says otherwise) and Timoshenko
+  in the mixed form, with the
   bending moment :math:`M` (N m) as the third variable, ``bending_moment``:
 
   .. math::
@@ -1108,7 +1126,8 @@ option, the theories are:
   moment at zero on every end that is not clamped, not a plane of symmetry and
   has no moment of its own.
 - Timoshenko in the displacement form, ``beam_formulation="displacement"``,
-  with the rotation :math:`\phi` (rad) as the third variable, ``phi``:
+  with the rotation :math:`\phi` (rad) as the third variable,
+  ``section_rotation_x``:
 
   .. math::
 
@@ -1122,13 +1141,14 @@ Plates
 ~~~~~~
 
 ``formulation="plate"`` is the first-order shear deformation (Mindlin) theory on
-a mesh of ``Quad4`` elements of the mid-plane, with the variables ``disp_x``,
-``disp_y``, ``disp_z`` (:math:`u, v, w`) and the rotations ``phi_x``, ``phi_y``
-(:math:`\phi_x, \phi_y`).  The membrane strains are
+a mesh of ``Quad4`` elements of the mid-plane, with the variables ``displacement_x``,
+``displacement_y``, ``displacement_z`` (:math:`u, v, w`) and the rotations
+``section_rotation_x``, ``section_rotation_y`` (:math:`\phi_x, \phi_y`) of the
+normal in the :math:`x`-:math:`z` and :math:`y`-:math:`z` planes.  The membrane strains are
 :math:`\varepsilon_{xx} = \partial u/\partial x + \tfrac{1}{2}(\partial w/\partial x)^2`,
 :math:`\varepsilon_{yy}` likewise and
 :math:`\gamma_{xy} = \partial u/\partial y + \partial v/\partial x + (\partial w/\partial x)(\partial w/\partial y)`,
-whose terms in :math:`w` belong to the von Kármán option, and the curvatures are :math:`\chi_{xx} = \partial\phi_x/\partial x`,
+whose terms in :math:`w` belong to ``kinematics="von_Karman"``, and the curvatures are :math:`\chi_{xx} = \partial\phi_x/\partial x`,
 :math:`\chi_{yy} = \partial\phi_y/\partial y` and
 :math:`\chi_{xy} = \partial\phi_x/\partial y + \partial\phi_y/\partial x`.  The
 resultants are
@@ -1155,13 +1175,14 @@ and moment are subtracted from the normal resultants.  The equations are
    \frac{\partial M_{xa}}{\partial x_a} - Q_x = 0 ,
 
 with the indices :math:`a, b` summed over :math:`x` and :math:`y`, the term in
-:math:`N_{ab}` that of the von Kármán option, and the :math:`y` equations
+:math:`N_{ab}` that of ``kinematics="von_Karman"``, and the :math:`y` equations
 alike.
 
 ``formulation="circular_plate"`` is an axisymmetric plate on a radial mesh in
-axisymmetric coordinates, with the variables ``disp_r``, ``disp_z`` and the
-rotation ``phi`` (first-order theory, the default) or the radial moment
-``bending_moment`` (classical theory, in the mixed form of [Reddy2024]_, which
+axisymmetric coordinates, with the variables ``displacement_r``, ``displacement_z`` and the
+rotation ``section_rotation_r`` (first-order theory, the default) or the radial
+moment ``radial_bending_moment`` (classical theory, in the mixed form of
+[Reddy2024]_, a moment per unit length in N, which
 turns the fourth-order equation of the deflection into three second-order
 equations).
 
@@ -1185,7 +1206,7 @@ Shells
 dimensions, with the ``thickness`` :math:`H`.  Each element is a flat shell with
 its own axes :math:`\mathbf{e}_1, \mathbf{e}_2` in its plane and
 :math:`\mathbf{e}_3` normal to it.  The unknowns are the displacements
-``disp_x``, ``disp_y``, ``disp_z`` and the rotations ``rotation_x``,
+``displacement_x``, ``displacement_y``, ``displacement_z`` and the rotations ``rotation_x``,
 ``rotation_y``, ``rotation_z`` about the global axes, :math:`\boldsymbol{\vartheta}`
 (rad).  In the axes of the element they are
 :math:`\mathbf{u}_l = \mathbf{R}_e\mathbf{u}` and

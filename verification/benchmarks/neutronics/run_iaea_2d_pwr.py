@@ -186,7 +186,7 @@ def solve(method: str, divisions: int) -> dict:
     1 / k.  The vacuum condition is the Robin condition
     n . D grad phi = -phi / 2.1312."""
     mesh = core_mesh(divisions)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     buckling = axial_buckling / cm**2
     for name, (d1, d2, s12, a1, a2, nf2) in constants.items():
         d1, d2, s12, a1, a2, nf2 = d1 * cm, d2 * cm, s12 / cm, a1 / cm, a2 / cm, nf2 / cm
@@ -215,7 +215,7 @@ def solve(method: str, divisions: int) -> dict:
     neutrons.add_boundary_condition("-diffusion_1*dphi1/dn = phi1/2.1312", boundary="outer")
     neutrons.add_boundary_condition("-diffusion_2*dphi2/dn = phi2/2.1312", boundary="outer")
     start = time.perf_counter()
-    result = problem.solve_eigenvalue(num_modes=1, report="none")
+    result = problem.solve_eigenvalue(count=1, report="none")
     seconds = time.perf_counter() - start
     # Zone (assembly) averages of the thermal flux, from the element
     # integrals of the elements whose centres lie in the zone.

@@ -51,7 +51,7 @@ double projectInitialVelocity(Problem & problem,
 struct ProjectionSettings
 {
   /// The order k of the backward difference and of the extrapolation, 1 to 3.
-  int order = 2;
+  int time_order = 2;
   /// The relative tolerances of the pressure and of the velocity solves.  The pressure takes
   /// algebraic multigrid (hypre BoomerAMG) and the velocity a Jacobi preconditioner, inside the
   /// conjugate gradient method for the finite element method, whose matrices are symmetric, and
@@ -76,7 +76,7 @@ public:
   void accept(const Vector & solution, double time) override;
   /// The velocity converges at the order k of the backward difference up to two, the order of
   /// the splitting of the pressure (docs/verification.rst, the stagnation flow).
-  int order() const override { return std::min(_settings.order, 2); }
+  int order() const override { return std::min(_settings.time_order, 2); }
   /// The polynomial through the last order() + 1 accepted states, extrapolated to the end of the
   /// step, and the factor of Milne's device for the backward difference of order order().
   bool predict(double dt, Vector & predicted, double & factor) const override;
@@ -195,7 +195,7 @@ private:
   /// in the first steps, while fewer states are accepted.
   int stepOrder(std::size_t levels) const
   {
-    return std::min<int>(_settings.order, static_cast<int>(levels));
+    return std::min<int>(_settings.time_order, static_cast<int>(levels));
   }
   /// The parameter tau of Tezduyar (1991) of element @p e at the squared speed @p speed2, without
   /// its time term (stabilizationTau).

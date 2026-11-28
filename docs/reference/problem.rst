@@ -1,14 +1,15 @@
-The problem
-===========
+The developer layer
+===================
 
-.. currentmodule:: dualmesh
+.. currentmodule:: dualmesh.engine
 
-A :class:`Problem` holds a mesh, the method that discretizes it, the
-variables, and the equations and conditions that act on them.  It solves the
-equations and gives you the solution and the quantities derived from it.
-:class:`Problem` is the object-level application programming interface (API),
-and :class:`problem` of
-:doc:`input` builds a :class:`Problem` from the input sections.
+A :class:`Problem` of the module ``dualmesh.engine`` holds a mesh, the method
+that discretizes it, the variables, and the equations and conditions that act
+on them.  It solves the equations and gives you the solution and the
+quantities derived from it.  It is the developer layer, the object-level
+application programming interface (API) onto which :class:`dualmesh.Problem`
+of :doc:`input` lowers the input sections.  You use it to extend the code with
+kernels, conditions and property objects of your own.
 
 .. autosummary::
    :toctree: generated/

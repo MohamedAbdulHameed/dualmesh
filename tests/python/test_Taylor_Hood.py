@@ -42,7 +42,8 @@ import pytest
 sympy = pytest.importorskip("sympy")
 scipy_linalg = pytest.importorskip("scipy.linalg")
 from dualmesh import mms  # noqa: E402
-from helpers import Ghia_differences, lid_driven_cavity  # noqa: E402
+from helpers import rectangle_mesh  # noqa: E402
+from test_pressure_velocity import Ghia_differences  # noqa: E402
 
 # A divergence-free velocity (from a stream function) and a pressure with no
 # symmetry.
@@ -91,7 +92,7 @@ def _distorted_square(n, element_type):
 def _flow_study(fields, dimension, coordinates="cartesian", outflow=None, **options):
     """A manufactured incompressible flow with the Taylor-Hood element."""
     study = mms.ManufacturedSolution(
-        fields, dimension=dimension, coordinates=coordinates, flux_boundaries=outflow
+        fields, dimension=dimension, coordinate_system=coordinates, flux_boundaries=outflow
     )
     study.add_physics("fluid_dynamics", formulation="Taylor-Hood", **options)
     return study
@@ -212,7 +213,7 @@ def _inf_sup_constant(mesh, pressure_order):
     the momentum equations to the pressure), and ``reaction`` on the pressure
     gives M.
     """
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     for velocity in ("velocity_x", "velocity_y"):
         problem.add_variable(velocity)
     problem.add_variable("pressure", order=pressure_order)
@@ -221,7 +222,7 @@ def _inf_sup_constant(mesh, pressure_order):
         problem.add_kernel(
             "pressure_gradient",
             variable=velocity,
-            velocities=["velocity_x", "velocity_y"],
+            velocity=["velocity_x", "velocity_y"],
             pressure="pressure",
         )
         problem.add_boundary_condition(
@@ -290,16 +291,8 @@ def test_cavity_matches_ghia():
     """Re = 100 on 16 by 16 Quad9 elements (the nodes of a 32 by 32 linear
     mesh): the centreline velocities agree with Ghia, Ghia and Shin (1982)
     within 0.01."""
-    problem = lid_driven_cavity(
-        "fem",
-        16,
-        element_type="Quad9",
-        dynamic_viscosity=1.0,
-        density=100.0,
-        formulation="Taylor-Hood",
-    )
-    problem.solve()
-    u_difference, v_difference = Ghia_differences(problem)
+    square = rectangle_mesh((1.0, 1.0), (16, 16), "Quad9")
+    u_difference, v_difference = Ghia_differences(square, "FEM", "Taylor-Hood")
     assert u_difference < 0.01
     assert v_difference < 0.01
 
@@ -309,30 +302,27 @@ def test_the_pressure_is_reported_at_the_non_corner_nodes(element_type):
     """Poiseuille flow u = 4 y (1 - y), v = 0, p = 8 (4 - x) in a channel 4 x 1 with mu = 1 and a
     do-nothing outlet lies in the Taylor-Hood space.  The mid-side and centre nodes carry no
     pressure unknown and report the linear interpolant of the corners, here the exact p."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 4, 0, 1, 8, 2, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method="fem")
-    flow = problem.add_physics(
-        "fluid_dynamics",
-        density=1.0,
-        dynamic_viscosity=1.0,
-        formulation="Taylor-Hood",
-        viscous_form="laplacian",
+    channel = dualmesh.Problem(
+        {"mesh": rectangle_mesh((4.0, 1.0), (8, 2), element_type), "method": "FEM"}
     )
-    flow.add_boundary_condition(["velocity_x = 4*y*(1 - y)", "velocity_y = 0"], boundary="left")
-    flow.add_boundary_condition(["velocity_x = 0", "velocity_y = 0"], boundary=["top", "bottom"])
-    problem.solve(report="none")
-    x = problem.node_coordinates()
-    assert numpy.abs(problem.values("pressure") - 8.0 * (4.0 - x[:, 0])).max() < 1e-9
+    channel.physics("fluid_dynamics", formulation="Taylor-Hood", viscous_form="laplacian")
+    channel.properties(density="1 kg/m^3", dynamic_viscosity="1 Pa*s")
+    channel.boundary_conditions("left", velocity_x="4*y*(1 - y)", velocity_y="0 m/s")
+    for wall in ("top", "bottom"):
+        channel.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+    solution = channel.solve(report="none")
+    x = solution.coordinates("pressure")
+    assert numpy.abs(solution.field("pressure")[:, 0] - 8.0 * (4.0 - x[:, 0])).max() < 1e-9
 
 
 def test_Taylor_hood_needs_a_quadratic_mesh_and_the_finite_element_method():
     linear = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2)
     with pytest.raises(ValueError, match="second_order"):
-        dualmesh.Problem(linear, method="fem").add_physics(
+        dualmesh.engine.Problem(linear, method="fem").add_physics(
             "fluid_dynamics", formulation="Taylor-Hood"
         )
     quadratic = linear.second_order()
     with pytest.raises(ValueError, match="method='FEM'"):
-        dualmesh.Problem(quadratic, method="dmcdm").add_physics(
+        dualmesh.engine.Problem(quadratic, method="dmcdm").add_physics(
             "fluid_dynamics", formulation="Taylor-Hood"
         )

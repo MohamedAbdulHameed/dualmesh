@@ -170,6 +170,8 @@ public:
   void computeProperties(QpContext & ctx) const override;
 
 protected:
+  /// The factor of creep_rate in property_factors scales the creep rate, which is no property.
+  bool appliesFactorItself(const std::string & name) const override { return name == "creep_rate"; }
   /// The layout of the history of creep and plasticity, from its start: the creep strain (six
   /// values), the equivalent creep strain, the plastic strain (six values), the equivalent plastic
   /// strain and the back stresses (six values each).
@@ -219,7 +221,7 @@ protected:
                        std::array<ADReal, 6> & sigma,
                        InelasticIncrements & inc) const;
 
-  /// The creep rate of creep_model = parsed, or null for a material that does not creep.
+  /// The creep rate of 'creep_rate', or null for a material that does not creep.
   std::shared_ptr<ParsedExpression> _creep_expression;
   std::vector<double> _creep_constants;
   Formulation _formulation;
@@ -361,7 +363,8 @@ private:
                           std::array<ADReal, 6> & sigma,
                           InelasticIncrements & inc) const;
   /// Creep rate at the von Mises stress sigma (Pa), the temperature T and the equivalent creep
-  /// strain p, at the time of the context (the end of the step), times creep_rate_factor.
+  /// strain p, at the time of the context (the end of the step), times the factor of creep_rate
+  /// in property_factors.
   template <typename T>
   T creepRate(const T & sigma, const T & temperature, const T & p, const QpContext & ctx) const;
   /// The backward Euler creep update by a radial return: from the trial stress @p sigma, the
@@ -430,15 +433,15 @@ sectionStressAtCentroids(Problem & problem, const std::string & kernel, double z
 /// The J-integral and the stress intensity factors K_I and K_II of a crack tip of @p problem in
 /// two dimensions, by the domain integral and the interaction integral over the ring between the
 /// two radii (SolidMechanicsFracture.cpp).  The crack lies along @p angle (radians from x), its
-/// faces behind the tip.
+/// faces behind the tip.  The material has Young's modulus @p E (Pa) and Poisson's ratio @p nu.
 std::array<double, 3> crackTipIntegrals(Problem & problem,
                                         const std::vector<std::string> & displacements,
                                         const Point & tip,
                                         double angle,
                                         double inner_radius,
                                         double outer_radius,
-                                        double youngs_modulus,
-                                        double poissons_ratio,
+                                        double E,
+                                        double nu,
                                         bool plane_strain);
 
 } // namespace dualmesh

@@ -11,7 +11,7 @@ The naming rule:
   Python). The type is the one the source writes: the C++ type before the
   name, without const, * and &, and the Python annotation. The two names
   match in their exact spelling, so path: pathlib.Path passes. The script
-  does not infer a type from a value, so problem = dualmesh.problem() passes.
+  does not infer a type from a value, so results = slab.solve() passes.
   In C++ it checks T name, and const T& name and const T* name. It skips
   T& name and T* name without const, since a * a and a && a read the same.
 
@@ -53,6 +53,7 @@ import pathlib
 import re
 import sys
 import tokenize
+
 import tomllib
 
 repository = pathlib.Path(__file__).resolve().parent.parent
@@ -470,24 +471,136 @@ unit_symbols = frozenset(
 )
 
 cpp_keywords = frozenset(
-    """
-alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t
-char32_t class compl concept const consteval constexpr constinit const_cast continue co_await
-co_return co_yield decltype default delete do double dynamic_cast else enum explicit export
-extern false float for friend goto if inline int long mutable namespace new noexcept not not_eq
-nullptr operator or or_eq private protected public register reinterpret_cast requires return
-short signed sizeof static static_assert static_cast struct switch template this thread_local
-throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t while
-xor xor_eq override final
-""".split()
+    [
+        "alignas",
+        "alignof",
+        "and",
+        "and_eq",
+        "asm",
+        "auto",
+        "bitand",
+        "bitor",
+        "bool",
+        "break",
+        "case",
+        "catch",
+        "char",
+        "char8_t",
+        "char16_t",
+        "char32_t",
+        "class",
+        "compl",
+        "concept",
+        "const",
+        "consteval",
+        "constexpr",
+        "constinit",
+        "const_cast",
+        "continue",
+        "co_await",
+        "co_return",
+        "co_yield",
+        "decltype",
+        "default",
+        "delete",
+        "do",
+        "double",
+        "dynamic_cast",
+        "else",
+        "enum",
+        "explicit",
+        "export",
+        "extern",
+        "false",
+        "float",
+        "for",
+        "friend",
+        "goto",
+        "if",
+        "inline",
+        "int",
+        "long",
+        "mutable",
+        "namespace",
+        "new",
+        "noexcept",
+        "not",
+        "not_eq",
+        "nullptr",
+        "operator",
+        "or",
+        "or_eq",
+        "private",
+        "protected",
+        "public",
+        "register",
+        "reinterpret_cast",
+        "requires",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "static_assert",
+        "static_cast",
+        "struct",
+        "switch",
+        "template",
+        "this",
+        "thread_local",
+        "throw",
+        "true",
+        "try",
+        "typedef",
+        "typeid",
+        "typename",
+        "union",
+        "unsigned",
+        "using",
+        "virtual",
+        "void",
+        "volatile",
+        "wchar_t",
+        "while",
+        "xor",
+        "xor_eq",
+        "override",
+        "final",
+    ]
 )
 # Keywords that can stand right before a declared name, as a type or a specifier does.
 cpp_declaration_keywords = frozenset(
-    """
-auto bool char char8_t char16_t char32_t const consteval constexpr constinit double explicit
-extern float friend inline int long mutable register short signed static thread_local unsigned
-virtual void volatile wchar_t
-""".split()
+    [
+        "auto",
+        "bool",
+        "char",
+        "char8_t",
+        "char16_t",
+        "char32_t",
+        "const",
+        "consteval",
+        "constexpr",
+        "constinit",
+        "double",
+        "explicit",
+        "extern",
+        "float",
+        "friend",
+        "inline",
+        "int",
+        "long",
+        "mutable",
+        "register",
+        "short",
+        "signed",
+        "static",
+        "thread_local",
+        "unsigned",
+        "virtual",
+        "void",
+        "volatile",
+        "wchar_t",
+    ]
 )
 # Keywords after which the next name is declared.
 cpp_introducing_keywords = frozenset(
@@ -726,9 +839,12 @@ def python_declarations(tree: ast.AST, under_tests: bool, path: pathlib.Path, pr
             and node.value.id in ("self", "cls")
         ):
             yield node.lineno, node.attr, "attribute"
-        elif isinstance(node, ast.ExceptHandler) and node.name:
-            yield node.lineno, node.name, "variable"
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+        elif (
+            isinstance(node, ast.ExceptHandler)
+            and node.name
+            or isinstance(node, (ast.MatchAs, ast.MatchStar))
+            and node.name
+        ):
             yield node.lineno, node.name, "variable"
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:

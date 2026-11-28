@@ -218,8 +218,8 @@ protected:
 /// Interface condition across a gap between two boundaries that do not share
 /// nodes, such as the outer surface of a shaft and the inner surface of a
 /// sleeve.  It is an integrated boundary condition on the *primary* side set
-/// ('boundary'), each of whose integration points is paired, once, with the
-/// closest point of the *secondary* side set ('secondary_boundary').  At every
+/// ('primary'), each of whose integration points is paired, once, with the
+/// closest point of the *secondary* side set ('secondary').  At every
 /// paired point the object returns the flux q entering the primary body per
 /// unit primary area, computed from the values of the variables on both sides;
 /// the secondary body receives -q per unit primary area, at the paired point.

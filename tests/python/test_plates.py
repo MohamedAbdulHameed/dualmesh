@@ -32,7 +32,7 @@ def circular_plate_stiffness(power_law_index):
         power_law_index=power_law_index,
         height=circular_thickness,
         width=1.0,
-        poissons_ratio=Poisson_ratio,
+        Poisson_ratio=Poisson_ratio,
         plate=True,
     )
 
@@ -41,19 +41,19 @@ def circular_plate(num_elements, power_law_index=0.0, support="hinged"):
     """Axisymmetric circular plate, first-order shear deformation theory."""
     s = circular_plate_stiffness(power_law_index)
     mesh = dualmesh.generate_line_mesh(start=0.0, end=circular_radius, num_elements=num_elements)
-    problem = dualmesh.Problem(mesh, method="DMCDM", coordinates="axisymmetric")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM", coordinate_system="axisymmetric")
     for name in ("radial_displacement", "deflection", "rotation"):
         problem.add_variable(name)
     common = dict(
         radial_displacement="radial_displacement",
         transverse_displacement="deflection",
-        rotation="rotation",
-        extensional_stiffness=s.extensional,
-        coupling_stiffness=s.coupling,
-        bending_stiffness=s.bending,
-        shear_stiffness=s.shear,
-        poissons_ratio=Poisson_ratio,
-        transverse_load=circular_load,
+        section_rotation="rotation",
+        membrane_stiffness=s.extensional,
+        membrane_bending_coupling=s.coupling,
+        flexural_rigidity=s.bending,
+        transverse_shear_stiffness=s.shear,
+        Poisson_ratio=Poisson_ratio,
+        surface_load=circular_load,
     )
     for variable in ("radial_displacement", "deflection", "rotation"):
         problem.add_kernel(
@@ -67,7 +67,7 @@ def circular_plate(num_elements, power_law_index=0.0, support="hinged"):
             variable=variable,
             shear_treatment="only",
             quadrature="midpoint",
-            reduced_integration=True,
+            integration="reduced",
             **common,
         )
     # Symmetry at r = 0
@@ -169,7 +169,7 @@ def rectangular_plate_stiffness(power_law_index):
         power_law_index=power_law_index,
         height=plate_thickness,
         width=1.0,
-        poissons_ratio=Poisson_ratio,
+        Poisson_ratio=Poisson_ratio,
         plate=True,
     )
 
@@ -190,20 +190,20 @@ def rectangular_plate(
         num_x_elements=num_elements,
         num_y_elements=num_elements,
     )
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     variables = ["u", "v", "w", "rotation_x", "rotation_y"]
     for name in variables:
         problem.add_variable(name)
     common = dict(
-        in_plane_displacements=["u", "v"],
+        in_plane_displacement=["u", "v"],
         transverse_displacement="w",
-        rotations=["rotation_x", "rotation_y"],
-        extensional_stiffness=s.extensional,
-        coupling_stiffness=s.coupling,
-        bending_stiffness=s.bending,
-        shear_stiffness=s.shear,
-        poissons_ratio=Poisson_ratio,
-        transverse_load=plate_load,
+        section_rotation=["rotation_x", "rotation_y"],
+        membrane_stiffness=s.extensional,
+        membrane_bending_coupling=s.coupling,
+        flexural_rigidity=s.bending,
+        transverse_shear_stiffness=s.shear,
+        Poisson_ratio=Poisson_ratio,
+        surface_load=plate_load,
     )
     for variable in variables:
         problem.add_kernel(
@@ -217,10 +217,10 @@ def rectangular_plate(
             variable=variable,
             shear_treatment="only",
             quadrature="midpoint",
-            reduced_integration=True,
+            integration="reduced",
             **common,
         )
-    # Symmetry: u = phi_x = 0 on x = 0 and v = phi_y = 0 on y = 0
+    # Symmetry: u = section_rotation_x = 0 on x = 0 and v = section_rotation_y = 0 on y = 0
     problem.add_boundary_condition("Dirichlet", "left", variable="u", value=0.0)
     problem.add_boundary_condition("Dirichlet", "left", variable="rotation_x", value=0.0)
     problem.add_boundary_condition("Dirichlet", "bottom", variable="v", value=0.0)
@@ -289,38 +289,43 @@ def test_table_10_5_1_clamped_functionally_graded_plate(power_law_index):
 # Chapter 8, mixed classical plate theory model DM-CP(M)
 # ---------------------------------------------------------------------------
 def classical_circular_plate(num_elements, power_law_index=0.0, support="hinged"):
-    """Axisymmetric circular plate, mixed classical (Kirchhoff) theory."""
+    """Axisymmetric circular plate, mixed classical (Kirchhoff) theory, given by the stiffnesses
+    of its section, with its centre deflection as the postprocessor centre."""
     s = circular_plate_stiffness(power_law_index)
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=circular_radius, num_elements=num_elements)
-    problem = dualmesh.Problem(mesh, method="DMCDM", coordinates="axisymmetric")
-    plate = problem.add_physics(
-        "solid_mechanics",
-        formulation="circular_plate",
-        theory="classical",
-        extensional_stiffness=s.extensional,
-        coupling_stiffness=s.coupling,
-        bending_stiffness=s.bending,
-        poissons_ratio=Poisson_ratio,
-        transverse_load=circular_load,
+    plate = dualmesh.Problem(
+        {
+            "mesh": {
+                "segment": {"length": f"{circular_radius} m", "cells": num_elements},
+                "coordinate_system": "axisymmetric",
+            },
+            "method": "DMCDM",
+        }
     )
+    plate.physics("solid_mechanics", formulation="circular_plate", theory="classical")
+    plate.properties(
+        membrane_stiffness=s.extensional,
+        membrane_bending_coupling=s.coupling,
+        flexural_rigidity=s.bending,
+        Poisson_ratio=Poisson_ratio,
+    )
+    plate.loads(surface_load=circular_load)
     # Symmetry at r = 0: u(0) = 0.  The slope dw/dr is the natural boundary
     # quantity of the moment equation, so dw/dr(0) = 0 needs no condition.
-    plate.add_boundary_condition("disp_r = 0", boundary="left")
+    plate.boundary_conditions("left", displacement_r="0 m")
     # A hinged edge holds the displacements, and the physics holds its moment at zero.
     if support == "hinged":
-        plate.add_boundary_condition(["disp_r = 0", "disp_z = 0"], boundary="right")
+        plate.boundary_conditions("right", displacement_r="0 m", displacement_z="0 m")
     else:
-        plate.add_boundary_condition("fixed", boundary="right")
-    problem.solve()
-    return problem
+        plate.boundary_conditions("right", fixed=True)
+    plate.postprocessors("centre", value="displacement_z", point=["0 m"])
+    return plate.solve()
 
 
 def test_table_8_6_1_mixed_classical_plate():
     """Table 8.6.1, DM-CP(M) column: w(0) for 2, 4, 8, 16, 32, and 64 elements."""
     expected = [0.1149, 0.1156, 0.1158, 0.1159, 0.1159, 0.1159]
     for num_elements, reference in zip((2, 4, 8, 16, 32, 64), expected):
-        problem = classical_circular_plate(num_elements)
-        centre = problem.values("disp_z")[problem.node_at((0.0,))]
+        centre = classical_circular_plate(num_elements).postprocessor("centre")[-1]
         assert centre == pytest.approx(reference, abs=1.1e-4)
 
 
@@ -342,9 +347,8 @@ def test_table_8_6_1_mixed_classical_plate():
     ],
 )
 def test_table_8_6_2_mixed_classical_plate(power_law_index, expected):
-    problem = classical_circular_plate(32, power_law_index=power_law_index, support="clamped")
-    centre = problem.values("disp_z")[problem.node_at((0.0,))]
-    assert centre == pytest.approx(expected, abs=1.1e-4)
+    solution = classical_circular_plate(32, power_law_index=power_law_index, support="clamped")
+    assert solution.postprocessor("centre")[-1] == pytest.approx(expected, abs=1.1e-4)
 
 
 @pytest.mark.parametrize("support", ["hinged", "clamped"])
@@ -352,9 +356,9 @@ def test_mixed_classical_plate_bending_moment(support):
     """Reddy, Eqs. (8.6.4d) and (8.6.6d): the nodal moment matches the exact
     solution away from the origin.  At r = 0 the mixed models of both the FEM
     and the DMCDM are known to be inaccurate (Section 8.6.2 of the book)."""
-    problem = classical_circular_plate(32, support=support)
-    radius = problem.node_coordinates()[:, 0]
-    moment = problem.values("bending_moment")
+    solution = classical_circular_plate(32, support=support)
+    radius = solution.coordinates("radial_bending_moment")[:, 0]
+    moment = solution.field("radial_bending_moment")[:, 0]
     xi = radius / circular_radius
     scale = circular_load * circular_radius**2 / 16.0
     if support == "hinged":
@@ -376,13 +380,13 @@ strip_load = 1.4e4
 strip_extensional = strip_modulus * strip_thickness / (1 - Poisson_ratio**2)
 strip_bending = strip_extensional * strip_thickness**2 / 12
 strip_shear = 5 / 6 * strip_modulus * strip_thickness / (2 * (1 + Poisson_ratio))
-strip_material = dict(
-    youngs_modulus=strip_modulus,
-    poissons_ratio=Poisson_ratio,
-    thickness=strip_thickness,
-    transverse_load=strip_load,
-    von_karman=True,
-)
+
+
+def strip_material(body):
+    """The material, the thickness and the load of the strip, with the von Karman terms."""
+    body.properties(Young_modulus=f"{strip_modulus} Pa", Poisson_ratio=Poisson_ratio)
+    body.loads(surface_load=f"{strip_load} N/m^2")
+    body.postprocessors("deflection", maximum="displacement_z")
 
 
 def strip_mid_span_deflection(shear=None):
@@ -448,28 +452,34 @@ def strip_mid_span_deflection(shear=None):
 
 
 def test_von_Karman_strip_of_the_first_order_plate():
-    r"""plate_first_order with von_karman: half of a strip of span $l$, hinged and held at
+    r"""plate_first_order with kinematics von_Karman: half of a strip of span $l$, hinged and held at
     $x = 0$, symmetric at $x = l/2$, and held in cylindrical bending ($v = \phi_y = 0$) on its
     long edges.  The membrane force cuts the linear deflection by about half, to the deflection
     of :func:`strip_mid_span_deflection` with the shear stiffness."""
     half = strip_span / 2
-    mesh = dualmesh.generate_rectangle_mesh(
-        x_min=0.0, x_max=half, y_min=0.0, y_max=half / 16, num_x_elements=32, num_y_elements=1
+    strip = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": [f"{half} m", f"{half / 16} m"], "cells": [32, 1]}}}
     )
-    problem = dualmesh.Problem(mesh)
-    plate = problem.add_physics("solid_mechanics", formulation="plate", **strip_material)
-    plate.add_boundary_condition(["disp_x = 0", "disp_z = 0"], boundary="left")
-    plate.add_boundary_condition(["disp_x = 0", "phi_x = 0"], boundary="right")
-    plate.add_boundary_condition(["disp_y = 0", "phi_y = 0"], boundary=["bottom", "top"])
-    problem.solve(report="none")
+    strip.physics(
+        "solid_mechanics",
+        formulation="plate",
+        kinematics="von_Karman",
+        thickness=f"{strip_thickness} m",
+    )
+    strip_material(strip)
+    strip.boundary_conditions("left", displacement_x="0 m", displacement_z="0 m")
+    strip.boundary_conditions("right", displacement_x="0 m", section_rotation_x="0 rad")
+    for side in ("bottom", "top"):
+        strip.boundary_conditions(side, displacement_y="0 m", section_rotation_y="0 rad")
+    deflection = strip.solve(report="none").postprocessor("deflection")[-1]
     expected, linear = strip_mid_span_deflection(shear=strip_shear)
     assert expected < 0.7 * linear
-    assert problem.values("disp_z").max() == pytest.approx(expected, rel=2e-3)
+    assert deflection == pytest.approx(expected, rel=2e-3)
 
 
 @pytest.mark.parametrize("theory", ["first_order", "classical"])
 def test_von_Karman_annulus_of_large_radius_bends_as_the_strip(theory):
-    r"""circular_plate_first_order and circular_plate_classical_mixed with von_karman: an
+    r"""circular_plate_first_order and circular_plate_classical_mixed with kinematics von_Karman: an
     annulus of inner radius $R = 10^4 l$ and width $l$, hinged and held radially on both edges.
     Its axisymmetric equations are those of the strip of :func:`strip_mid_span_deflection`
     plus the terms with the factor $1/r$: the hoop force $N_{\theta\theta}/r$, the shear force
@@ -478,15 +488,27 @@ def test_von_Karman_annulus_of_large_radius_bends_as_the_strip(theory):
     the tolerance.  The first-order theory takes the shear stiffness, and the classical theory
     is the Kirchhoff limit $S \to \infty$ of the book."""
     inner = 1.0e4 * strip_span
-    mesh = dualmesh.generate_line_mesh(start=inner, end=inner + strip_span, num_elements=64)
-    problem = dualmesh.Problem(mesh, coordinates="axisymmetric")
-    plate = problem.add_physics(
-        "solid_mechanics", formulation="circular_plate", theory=theory, **strip_material
+    annulus = dualmesh.Problem(
+        {
+            "mesh": {
+                "segment": {"length": f"{strip_span} m", "cells": 64, "origin": f"{inner} m"},
+                "coordinate_system": "axisymmetric",
+            }
+        }
     )
-    plate.add_boundary_condition(["disp_r = 0", "disp_z = 0"], boundary=["left", "right"])
-    problem.solve(report="none")
+    annulus.physics(
+        "solid_mechanics",
+        formulation="circular_plate",
+        theory=theory,
+        kinematics="von_Karman",
+        thickness=f"{strip_thickness} m",
+    )
+    strip_material(annulus)
+    for side in ("left", "right"):
+        annulus.boundary_conditions(side, displacement_r="0 m", displacement_z="0 m")
+    deflection = annulus.solve(report="none").postprocessor("deflection")[-1]
     expected, linear = strip_mid_span_deflection(
         shear=strip_shear if theory == "first_order" else None
     )
     assert expected < 0.7 * linear
-    assert problem.values("disp_z").max() == pytest.approx(expected, rel=2e-3)
+    assert deflection == pytest.approx(expected, rel=2e-3)

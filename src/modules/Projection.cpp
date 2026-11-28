@@ -5,10 +5,6 @@
 #include "dualmesh/fe/Assembly.h"
 #include "dualmesh/modules/FluidSystem.h"
 
-#ifdef _OPENMP
-#include <omp.h>
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -184,7 +180,7 @@ struct ProjectionSolver::Points
 ProjectionSolver::ProjectionSolver(Problem & problem, ProjectionSettings settings)
     : _problem(problem), _settings(std::move(settings))
 {
-  if (_settings.order < 1 || _settings.order > 3)
+  if (_settings.time_order < 1 || _settings.time_order > 3)
     throw InputError("Projection: the order of the time integration is 1, 2 or 3.");
 }
 
@@ -627,7 +623,7 @@ ProjectionSolver::accept(const Vector & solution, double time)
 {
   _history.push_front({time, solution});
   // The step takes the last k states, and the predictor the last order() + 1.
-  while (static_cast<int>(_history.size()) > std::max(_settings.order, order() + 1))
+  while (static_cast<int>(_history.size()) > std::max(_settings.time_order, order() + 1))
     _history.pop_back();
   _trial = {};
 }
@@ -791,7 +787,7 @@ ProjectionSolver::stepData(double time, double dt, bool continues) const
 void
 ProjectionSolver::updateHelmholtz(double c)
 {
-  // The Helmholtz matrix changes with beta_0 / dt: in the first steps, at a step shortened to land on an output time, and at every step of the cfl stepper.
+  // The Helmholtz matrix changes with beta_0 / dt: in the first steps, at a step shortened to land on an output time, and at every step of the step_control Courant.
   // Its structure does not, so the solver is made once and later given the new values.
   // A step of the same size gives the same coefficient up to the rounding of the times, which must not touch the solver.
   if (!(std::abs(c - _helmholtz_c) > kSameStep * std::abs(c)))
@@ -949,32 +945,31 @@ ProjectionSolver::assembleRightHandSides(const StepData & s, Index size) const
     if (dual)
       addInterfaceTerms(e, el, s, sc);
   };
+  // One contiguous part of the elements per scratch space, indexed by the part and not by the
+  // thread, so that the parts and the order of their sum depend on the number of spaces alone
+  // and the right-hand sides are the same to the last bit in every run (Problem::assembleElements).
+  const int parts = static_cast<int>(scratch.size());
   const Index elements = static_cast<Index>(_in_flow.size());
-  std::string failure;
+  std::vector<std::string> failures(scratch.size());
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(threads) if (threads > 1)
+#pragma omp parallel for schedule(static, 1) num_threads(parts) if (parts > 1)
 #endif
-  for (Index e = 0; e < elements; ++e)
+  for (int part = 0; part < parts; ++part)
   {
+    const auto slot = static_cast<std::size_t>(part);
     try
     {
-#ifdef _OPENMP
-      element(e, scratch[static_cast<std::size_t>(omp_get_thread_num())]);
-#else
-      element(e, scratch[0]);
-#endif
+      for (Index e = elements * part / parts; e < elements * (part + 1) / parts; ++e)
+        element(e, scratch[slot]);
     }
     catch (const std::exception & error)
     {
-#ifdef _OPENMP
-#pragma omp critical(dualmesh_projection_error)
-#endif
-      if (failure.empty())
-        failure = error.what();
+      failures[slot] = error.what();
     }
   }
-  if (!failure.empty())
-    throw std::runtime_error(failure);
+  for (const std::string & failure : failures)
+    if (!failure.empty())
+      throw std::runtime_error(failure);
   RightHandSides rhs;
   rhs.pressure = std::move(scratch[0].pressure_rhs);
   rhs.advection = std::move(scratch[0].advection_rhs);
@@ -1148,6 +1143,10 @@ ProjectionSolver::solvePressure(const StepData & s, const Vector & pressure_rhs)
 {
   const Mesh & mesh = _problem.mesh();
   const Rows & pressure_rows = *_pressure_rows;
+  // An enclosed flow: data with a net flux give it no solution, and the mean that the solve of
+  // the pressure removes is the error of the interpolation of the data.
+  if (_pressure_pinned)
+    _problem.flowSystem().checkPrescribedNetFlux(_problem);
   Vector P = _kinematic_pressure;
   pressure_rows.forEachFixed([&](Index d)
                              { P[d] = _pressure_pinned ? 0.0 : s.extrapolated[d] / _density; });

@@ -10,9 +10,24 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from ...parameters import InputError, parameter
-from ..base import Physics, condition_sides, is_condition_text, label, register, vector_components
+from ..base import (
+    Physics,
+    condition_sides,
+    is_condition_text,
+    label,
+    list_items,
+    register,
+    vector_components,
+)
+from ..formulas import declared_units, strain_energy_formula
 from . import continuum, inertia, interfaces, rotations, structures
 from .structures import MEMBERS, STRUCTURAL
+
+#: The values of kinematics: small strain, finite strain of a continuum, and the moderate
+#: rotations of von Karman of a plate, a beam or a circular plate.
+KINEMATICS = ("small", "finite", "von_Karman")
+#: The variables of a bending moment, of a mixed beam and of a classical circular plate.
+MOMENTS = ("bending_moment", "radial_bending_moment")
 
 FORMULATIONS = (
     "plane_stress",
@@ -51,8 +66,8 @@ class SolidMechanics(Physics):
     boundary of outward unit normal :math:`\mathbf{n}`.  The inertia term is
     present when ``density`` is given.  The material is linear elastic and
     isotropic at small strain unless the parameters say otherwise.  The
-    variables are ``disp_x``, ``disp_y`` and ``disp_z``, or ``disp_r`` and
-    ``disp_z`` in axisymmetric coordinates.
+    variables are ``displacement_x``, ``displacement_y`` and ``displacement_z``, or
+    ``displacement_r`` and ``displacement_z`` in axisymmetric coordinates.
 
     The continuum formulations are three_dimensional, the default on a
     three-dimensional mesh, axisymmetric, the default in axisymmetric
@@ -61,17 +76,19 @@ class SolidMechanics(Physics):
 
     The structural formulations reduce a thin body to its mid-surface or its
     axis.  A plate follows the first-order (Mindlin) theory on a
-    two-dimensional mesh of the mid-plane, with the variables ``disp_x``,
-    ``disp_y``, ``disp_z``, ``phi_x`` and ``phi_y``.  A beam follows the
-    Euler-Bernoulli or the Timoshenko theory on a one-dimensional mesh along
-    :math:`x`, with the variables ``disp_x``, ``disp_z`` and
-    ``bending_moment``, or ``phi`` in the displacement form.  A circular plate
-    follows the first-order or the classical theory on a radial mesh in
-    axisymmetric coordinates, with the variables ``disp_r``, ``disp_z`` and
-    ``phi`` or ``bending_moment``.  A section is given by its material
-    (``youngs_modulus``, ``poissons_ratio`` and the ``thickness`` of a plate
-    or the ``cross_section`` of a beam) or by its section stiffnesses, as for
-    a laminated section.
+    two-dimensional mesh of the mid-plane, with the variables ``displacement_x``,
+    ``displacement_y``, ``displacement_z``, ``section_rotation_x`` and
+    ``section_rotation_y``, the rotations of the normal in the :math:`x`-:math:`z` and
+    :math:`y`-:math:`z` planes.  A beam follows the Euler-Bernoulli or the Timoshenko theory
+    on a one-dimensional mesh along :math:`x`, with the variables ``displacement_x``,
+    ``displacement_z`` and ``bending_moment``, or ``section_rotation_x`` in the
+    displacement form.  A circular plate follows the first-order or the classical theory on
+    a radial mesh in axisymmetric coordinates, with the variables ``displacement_r``,
+    ``displacement_z`` and ``section_rotation_r`` or ``radial_bending_moment``.  A section
+    is given by its material (``Young_modulus``, ``Poisson_ratio`` and the ``thickness`` of
+    a plate or the ``cross_section`` of a beam) or by its section stiffnesses, as for a
+    laminated section.  A beam takes its stiffnesses and its loads per unit length, and a
+    plate per unit area, under names of their own.
 
     The members in space take a mesh of fewer dimensions than its space.  A
     truss is a set of bars on a line mesh in one, two or three dimensions,
@@ -79,22 +96,23 @@ class SolidMechanics(Physics):
     :math:`A` the area of a bar in :math:`\mathrm{m^2}`.  A shell is a set of
     flat facets on a quadrilateral surface mesh in three dimensions, with
     membrane, bending and shear, its ``thickness``, and the variables
-    ``disp_x``, ``disp_y``, ``disp_z``, ``rotation_x``, ``rotation_y`` and
-    ``rotation_z``, the rotations about the global axes."""
+    ``displacement_x``, ``displacement_y``, ``displacement_z``, ``rotation_x``,
+    ``rotation_y`` and ``rotation_z``, the rotations about the global axes."""
 
     type_name: ClassVar[str] = "solid_mechanics"
     flux_name: ClassVar[str] = "traction"
+    flux_unit: ClassVar[str] = "Pa"
     module: ClassVar[str] = "solid_mechanics"
     vector: ClassVar[bool] = True
 
-    youngs_modulus: float | str | Sequence[float] | None = parameter(
+    Young_modulus: float | str | Sequence[float] | None = parameter(
         None,
         unit="Pa",
-        description="Young's modulus E: a constant, a function, or an expression of the fields and the coordinates, or three moduli E1, E2, E3 along the material axes of an orthotropic continuum. In a structural formulation or a shell z is the height above the mid-surface, so E(z) gives a graded section (a shell evaluates E at the point x + z n through the thickness, with n the unit normal of its facet). A truss takes a number. Default: for a continuum, the property youngs_modulus of the property objects of the problem, such as constant or parsed, so that the modulus can differ between blocks.",
+        description="Young's modulus E: a constant, a function, or an expression of the fields and the coordinates, or three moduli E1, E2, E3 along the material axes of an orthotropic continuum. In a structural formulation or a shell z is the height above the mid-surface, so E(z) gives a graded section (a shell evaluates E at the point x + z n through the thickness, with n the unit normal of its facet). A truss takes a number. Default: for a continuum, the property Young_modulus of the property objects of the problem, such as constant or parsed, so that the modulus can differ between blocks.",
     )
-    poissons_ratio: float | Sequence[float] | None = parameter(
+    Poisson_ratio: float | Sequence[float] | None = parameter(
         None,
-        description="Poisson's ratio nu, with -1 < nu < 0.5, or nu12, nu13, nu23 of an orthotropic continuum. Default for a continuum: the property poissons_ratio of the property objects of the problem, since no one value suits every material. A plate, a circular plate and a Timoshenko beam given by its material need it given, and an Euler-Bernoulli beam or a beam given by its section stiffnesses does not use it.",
+        description="Poisson's ratio nu, with -1 < nu < 0.5, or nu12, nu13, nu23 of an orthotropic continuum. Default for a continuum: the property Poisson_ratio of the property objects of the problem, since no one value suits every material. A plate, a circular plate and a Timoshenko beam given by its material need it given, and an Euler-Bernoulli beam or a beam given by its section stiffnesses does not use it.",
     )
     shear_modulus: Sequence[float] | None = parameter(
         None,
@@ -105,13 +123,14 @@ class SolidMechanics(Physics):
         None,
         description="The material axes 1, 2, 3 of an orthotropic or anisotropic continuum. In three dimensions give axis 1 and axis 2 as two vectors of three components in the global axes, [a1, a2], and axis 3 is their cross product. In two dimensions give the angle of axis 1 from x about z, in degrees, and axis 3 is z, or the hoop direction of an axisymmetric problem. Default: the global axes, the axes of the mesh.",
     )
-    stiffness: Sequence[Sequence[float]] | None = parameter(
+    elastic_stiffness: Sequence[Sequence[float]] | None = parameter(
         None,
         unit="Pa",
         description="The 6 x 6 stiffness matrix of a fully anisotropic continuum in the material axes, in the Voigt order 11, 22, 33, 23, 13, 12 with engineering shear strains, in place of the moduli. Default none: the stiffness follows from the moduli.",
     )
-    #: The displacement field: the variables disp_x, disp_y, disp_z (disp_r, disp_z in axisymmetric coordinates).
-    displacement: ClassVar[str] = "disp"
+    #: The displacement field: the variables displacement_x, displacement_y, displacement_z
+    #: (displacement_r, displacement_z in axisymmetric coordinates).
+    displacement: ClassVar[str] = "displacement"
     formulation: str | None = parameter(
         None,
         description="The kinematics of the body: plane_stress, plane_strain, generalized_plane_strain, axisymmetric or three_dimensional for a continuum, plate, beam or circular_plate for a structural member, or truss or shell for a member in space. Default: three_dimensional on a three-dimensional mesh and axisymmetric in axisymmetric coordinates. A two-dimensional Cartesian problem must give plane_stress or plane_strain, because neither is right for every body.",
@@ -121,7 +140,7 @@ class SolidMechanics(Physics):
         unit="m",
         description="The thickness of a plate, a circular plate or a shell given by its material, where it is required, or the out-of-plane thickness of a plane problem, which multiplies its equations and its traction and pressure conditions. A three-dimensional, axisymmetric or beam problem refuses it. Default: none for a plate, and 1 m for a plane problem, so that its equations are per unit thickness.",
     )
-    body_force: Sequence[float | str] | None = parameter(
+    body_force_density: Sequence[float | str] | None = parameter(
         None,
         unit="N/m^3",
         description="Body force per unit volume, one value per component, each a constant or an expression of x, y, z and t, for example the weight [0, 0, -rho*g]. A truss or a shell takes numbers, one per direction of space. Default none: no body force.",
@@ -132,83 +151,105 @@ class SolidMechanics(Physics):
     )
     beam_formulation: str | None = parameter(
         None,
-        description="The formulation of the Timoshenko beam: mixed, with the bending moment as a variable, or displacement, with the rotation phi as a variable and the shear term integrated at the element centre. Default mixed: it is free of shear locking with full integration. The Euler-Bernoulli beam and the classical circular plate are always mixed, and the first-order plates always take the displacement form.",
+        description="The formulation of the Timoshenko beam: mixed, with the bending moment as a variable, or displacement, with the section rotation as a variable and the shear term integrated at the element centre. Default mixed: it is free of shear locking with full integration. The Euler-Bernoulli beam and the classical circular plate are always mixed, and the first-order plates always take the displacement form.",
     )
     cross_section: Mapping[str, float] | None = parameter(
         None,
-        description="The cross-section of a beam given by its material: {'width': b, 'height': h}, a rectangle through whose height the material law is integrated, or {'area': A, 'second_moment': I}, a homogeneous section. 'shear_correction' gives the shear correction factor, 5/6 for a rectangle, and a Timoshenko beam of a section given by its area needs it. A truss takes {'area': A}. Default none: a continuum and a plate have no cross-section.",
+        description="The cross-section of a beam given by its material: {'width': b, 'height': h}, a rectangle through whose height the material law is integrated, or {'area': A, 'second_moment_of_area': I}, a homogeneous section. 'shear_correction_factor' gives the shear correction factor, 5/6 for a rectangle, and a Timoshenko beam of a section given by its area needs it. A truss takes {'area': A}. Default none: a continuum and a plate have no cross-section.",
     )
-    extensional_stiffness: float | None = parameter(
+    axial_stiffness: float | None = parameter(
         None,
         unit="N",
-        description="Section stiffness A of a structural formulation, per unit width for a plate and with the factor 1/(1 - nu^2), for a section that the material and the geometry do not describe, such as a laminated section. Default: computed from the material and the geometry.",
+        description="Axial stiffness A of a beam section, the integral of E dA, for a section that the material and the geometry do not describe, such as a laminated section. Default: computed from the material and the geometry.",
     )
     coupling_stiffness: float | None = parameter(
         None,
         unit="N m",
-        description="Section stiffness B, the coupling of extension and bending, zero for a section symmetric about its mid-surface. Default: 0 when the section is given by its stiffnesses, and computed from the material otherwise.",
+        description="Bending-extension coupling stiffness B of a beam section, the integral of E z dA, zero for a section symmetric about its mid-surface. Default: 0 when the section is given by its stiffnesses, and computed from the material otherwise.",
     )
     bending_stiffness: float | None = parameter(
         None,
         unit="N m^2",
-        description="Section stiffness D, the bending stiffness. Default: computed from the material and the geometry.",
+        description="Bending stiffness D of a beam section, the integral of E z^2 dA. Default: computed from the material and the geometry.",
     )
     shear_stiffness: float | None = parameter(
         None,
         unit="N",
-        description="Section stiffness S of the transverse shear, K G A with K the shear correction factor, G the shear modulus and A the area. Default: computed from the material and the geometry.",
+        description="Transverse shear stiffness S of a beam section, K G A with K the shear correction factor, G the shear modulus and A the area. Default: computed from the material and the geometry.",
     )
-    transverse_load: float | str = parameter(
-        0.0,
-        unit="N/m^2 (plate) or N/m (beam)",
-        description="Distributed load along the deflection disp_z of a structural formulation, per unit area of a plate (N/m^2) or per unit length of a beam (N/m), a constant or an expression. Default 0: no load.",
+    membrane_stiffness: float | None = parameter(
+        None,
+        unit="N/m",
+        description="Membrane stiffness A of a plate section per unit width, with the factor 1/(1 - nu^2), for a section that the material and the geometry do not describe, such as a laminated section. Default: computed from the material and the thickness.",
     )
-    axial_load: float | str = parameter(
+    membrane_bending_coupling: float | None = parameter(
+        None,
+        unit="N",
+        description="Membrane-bending coupling stiffness B of a plate section per unit width, zero for a section symmetric about its mid-surface. Default: 0 when the section is given by its stiffnesses, and computed from the material otherwise.",
+    )
+    flexural_rigidity: float | None = parameter(
+        None,
+        unit="N m",
+        description="Flexural rigidity D of a plate section per unit width, with the factor 1/(1 - nu^2). Default: computed from the material and the thickness.",
+    )
+    transverse_shear_stiffness: float | None = parameter(
+        None,
+        unit="N/m",
+        description="Transverse shear stiffness S of a plate section per unit width, K G h with K the shear correction factor, G the shear modulus and h the thickness. Default: computed from the material and the thickness.",
+    )
+    line_load: float | str = parameter(
         0.0,
         unit="N/m",
-        description="Distributed axial load of a beam, or radial load of a circular plate, per unit length. A plate takes its in-plane load as in_plane_load and refuses axial_load. Default 0: no load.",
+        description="Distributed load of a beam along its deflection displacement_z, per unit length, a constant or an expression. Default 0: no load.",
     )
-    in_plane_load: Sequence[float | str] | None = parameter(
+    axial_line_load: float | str = parameter(
+        0.0,
+        unit="N/m",
+        description="Distributed load of a beam along its axis, per unit length, a constant or an expression. Default 0: no load.",
+    )
+    surface_load: float | str = parameter(
+        0.0,
+        unit="N/m^2",
+        description="Distributed load of a plate or a circular plate along its deflection displacement_z, per unit area, a constant or an expression. Default 0: no load.",
+    )
+    in_plane_load: float | str | Sequence[float | str] | None = parameter(
         None,
         unit="N/m^2",
-        description="Distributed in-plane load [f_x, f_y] of a plate. Default none: no load.",
+        description="Distributed in-plane load of a plate per unit area: [f_x, f_y] for a plate, and the radial load f_r for a circular plate. Default none: no load.",
+    )
+    foundation_stiffness: float = parameter(
+        0.0,
+        unit="N/m^2",
+        description="Stiffness of an elastic (Winkler) foundation under a beam: the force per unit length and unit deflection. Default 0: no foundation.",
     )
     foundation_modulus: float = parameter(
         0.0,
-        unit="N/m^3 (plate) or N/m^2 (beam)",
-        description="Modulus of an elastic (Winkler) foundation under a structural formulation: the pressure per unit deflection under a plate (N/m^3), or the force per unit length and unit deflection under a beam (N/m^2). Default 0: no foundation.",
+        unit="N/m^3",
+        description="Modulus of an elastic (Winkler) foundation under a plate or a circular plate: the pressure per unit deflection. Default 0: no foundation.",
     )
-    von_karman: bool = parameter(
-        False,
-        description="The von Karman nonlinearity of moderately large deflections, for a structural formulation. Default false: the linear theory, which holds while the deflection stays small against the thickness.",
-    )
-    large_deformation: bool = parameter(
-        False,
-        description="Finite strain and rotation, with a pressure that follows the deformed surface. Linear elasticity, creep and plasticity then take the rotated small strain of Hughes and Winget. Available for plane strain, axisymmetric and three-dimensional continua, and in plane stress with a hyperelastic law. Default false: small strain, which holds while the strains and the rotations stay small. A hyperelastic law (elasticity other than linear, or strain_energy) is always at finite strain.",
-    )
-    elasticity: str = parameter(
-        "linear",
-        description="The elastic law: linear (Hooke's law), neo-Hookean (the compressible neo-Hookean hyperelastic law) or Saint_Venant_Kirchhoff (the hyperelastic law S = lambda tr(E) I + 2 G E of the second Piola-Kirchhoff stress S and the Green-Lagrange strain E). The hyperelastic laws are at finite strain. Default linear, the law of an elastic solid at small strain.",
+    kinematics: str = parameter(
+        "small",
+        description="The measure of the strain and the rotation: small, finite or von_Karman. finite is finite strain and rotation of a continuum, with a pressure that follows the deformed surface: linear elasticity, creep and plasticity then take the rotated small strain of Hughes and Winget, available for plane strain, axisymmetric and three-dimensional continua, and in plane stress with a hyperelastic law. von_Karman is the nonlinearity of the moderately large deflections of a plate, a beam or a circular plate. Default small: small strain, which holds while the strains, the rotations and the deflections stay small. A hyperelastic law (a strain_energy) is always at finite strain.",
     )
     strain_energy: str | None = parameter(
         None,
-        description="A hyperelastic law given by its strain energy psi (J/m^3) per unit volume of the stress-free state, as an expression of I_C and trace_C_squared (the traces of C and C^2, with C = F^T F the right Cauchy-Green tensor of the elastic part F of the deformation gradient), J (det F), shear_modulus and first_Lame_parameter (Pa, from youngs_modulus and poissons_ratio). The code differentiates it twice, so the Jacobian is exact. It is at finite strain and takes no elasticity. Default none: the law of elasticity.",
+        description="A hyperelastic law at finite strain: neo-Hookean (the compressible neo-Hookean law), Saint_Venant_Kirchhoff (the law S = lambda tr(E) I + 2 G E of the second Piola-Kirchhoff stress S and the Green-Lagrange strain E), or its strain energy psi (J/m^3) per unit volume of the stress-free state, as an expression of I_C and trace_C_squared (the traces of C and C^2, with C = F^T F the right Cauchy-Green tensor of the elastic part F of the deformation gradient), J (det F), shear_modulus and first_Lame_parameter (Pa, from Young_modulus and Poisson_ratio). The code differentiates the expression twice, so the Jacobian is exact. Default none: Hooke's law, the law of an elastic solid at small strain.",
     )
     creep: Mapping[str, object] | None = parameter(
         None,
-        description="Creep: {'rate': the equivalent creep strain rate (1/s) as an expression of von_mises_stress, temperature, t, equivalent_creep_strain and grain_size, 'constants': {name: value}, 'grain_size': the grain size (m)}. Default none: no creep.",
+        description="Creep: {'creep_rate': the equivalent creep strain rate (1/s) as an expression of von_Mises_stress, temperature, t, equivalent_creep_strain and grain_size, 'constants': {name: value}, 'grain_size': the grain size (m), 'Hill_coefficients': the six coefficients F, G, H, L, M, N of Hill's equivalent stress}. Default none: no creep.",
     )
     plasticity: Mapping[str, object] | None = parameter(
         None,
-        description="J2 plasticity: {'yield_stress': an expression of equivalent_plastic_strain and temperature (the isotropic hardening), 'kinematic_hardening': {'C': [C_k], 'gamma': [gamma_k]} (the back stresses of Armstrong-Frederick or Chaboche, with gamma 0 for Prager), 'constants': {name: value}}. Default none: an elastic material.",
+        description="J2 plasticity: {'yield_stress': an expression of equivalent_plastic_strain and temperature (the isotropic hardening), 'kinematic_hardening_moduli': [C_k] (Pa) and 'dynamic_recovery': [gamma_k], the back stresses of Armstrong-Frederick or Chaboche, with gamma 0 for Prager and by default, 'constants': {name: value}, 'Hill_coefficients': the six coefficients F, G, H, L, M, N of Hill's equivalent stress}. Default none: an elastic material.",
     )
     phase_field_fracture: Mapping[str, float] | None = parameter(
         None,
-        description="Phase-field fracture (AT2): {'toughness': the fracture toughness Gc (J/m^2), 'length': the length scale l (m)}. It adds the field damage d, 0 intact and 1 broken, which degrades the tensile part of the elastic energy by (1 - d)^2 and does not heal. Available for plane strain, generalized plane strain and axisymmetric continua. Default none: no fracture.",
+        description="Phase-field fracture (AT2): {'fracture_energy': the critical energy release rate Gc (J/m^2), 'phase_field_length': the length scale l (m)}. It adds the field damage d, 0 intact and 1 broken, which degrades the tensile part of the elastic energy by (1 - d)^2 and does not heal. Available for plane strain, generalized plane strain and axisymmetric continua. Default none: no fracture.",
     )
     viscoelasticity: Mapping[str, object] | None = parameter(
         None,
-        description="Viscoelasticity (generalized Maxwell): {'shear': [[G_i, tau_i], ...], 'bulk': [[K_i, tau_i], ...]}, branches of modulus G_i or K_i (Pa) that relax as exp(-t/tau_i), with tau_i in s, beside the long-term youngs_modulus and poissons_ratio, which a steady solve takes alone. Default none: an elastic material.",
+        description="Viscoelasticity (generalized Maxwell): {'viscous_shear_moduli': [G_i], 'viscous_shear_times': [tau_i], 'viscous_bulk_moduli': [K_i], 'viscous_bulk_times': [tau_i]}, branches of modulus G_i or K_i (Pa) that relax as exp(-t/tau_i), with tau_i in s, beside the long-term Young_modulus and Poisson_ratio, which a steady solve takes alone. Default none: an elastic material.",
     )
     temperature: float | str | None = parameter(
         None,
@@ -223,16 +264,17 @@ class SolidMechanics(Physics):
     density: float | str | None = parameter(
         None,
         unit="kg/m^3",
-        description="Density rho of the inertia rho d2u/dt2, a constant or an expression of x, y and z. A transient run integrates the inertia by the generalized-alpha method, and an eigenvalue study takes it for the natural frequencies. A beam takes rho A and, in the displacement form of Timoshenko, the rotary inertia rho I, and a plate takes rho h and rho h^3/12, with A the area, I the second moment of area and h the thickness. Default none: no inertia, for statics and for quasi-static creep in time.",
+        description="Density rho of the inertia rho d2u/dt2, a constant or an expression of x, y and z. A transient run integrates the inertia by the generalized-alpha method, and an eigenvalue study takes it for the natural frequencies. A beam takes rho A and, in the displacement form of Timoshenko, the rotary inertia rho I, a plate and a shell take rho h and rho h^3/12, for the displacements and the rotations, and a truss takes rho A, with A the area, I the second moment of area and h the thickness. Default none: no inertia, for statics and for quasi-static creep in time.",
     )
     damping: Mapping[str, float] | None = parameter(
         None,
-        description="Rayleigh damping C = a M + b K of a solid with a density, with M the mass matrix and K the elastic stiffness at small strain: {'mass': a (1/s), 'stiffness': b (s)}, either or both. Default none: no damping.",
+        description="Rayleigh damping C = a M + b K of a solid with a density, with M the mass matrix and K the elastic stiffness at small strain: {'Rayleigh_mass_coefficient': a (1/s), 'Rayleigh_stiffness_coefficient': b (s)}, either or both. Default none: no damping.",
     )
     initial_condition: Mapping[str, object] = parameter(
         default_factory=dict,
-        description="The initial state of a transient run with inertia: {'displacement': [...], 'velocity': [...]}, one value per displacement, each a constant or an expression of x, y and z. Default: undeformed and at rest, the state before any load.",
+        description="The initial state of a transient run with inertia: {'displacement': [...], 'displacement_rate': [...]}, one value per displacement, each a constant or an expression of x, y and z. Default: undeformed and at rest, the state before any load.",
     )
+
     block: Sequence[str] = parameter(
         (),
         description="Blocks where the equations hold. Default: every block, so that a body of one material needs no block names.",
@@ -245,20 +287,24 @@ class SolidMechanics(Physics):
     @property
     def _anisotropic(self) -> bool:
         """An orthotropic or fully anisotropic continuum."""
-        return self.stiffness is not None or isinstance(self.youngs_modulus, (list, tuple))
+        return self.elastic_stiffness is not None or isinstance(self.Young_modulus, (list, tuple))
 
     @property
     def _hyperelastic(self) -> bool:
         """A hyperelastic law: a named one or a strain energy."""
-        return self.elasticity != "linear" or self.strain_energy is not None
+        return self.strain_energy is not None
 
     @property
     def _finite(self) -> bool:
         """Finite strain: asked for, or by a hyperelastic material."""
-        return self.large_deformation or self._hyperelastic
+        return self.kinematics == "finite" or self._hyperelastic
 
     def __post_init__(self):
         """The checks of the parameters that need no problem."""
+        if self.kinematics not in KINEMATICS:
+            raise InputError(
+                f"solid_mechanics: unknown kinematics '{self.kinematics}'. Use {', '.join(KINEMATICS)}."
+            )
         if self.thickness is not None and not self.thickness > 0.0:
             raise InputError(
                 f"solid_mechanics: the thickness must be positive, not {self.thickness}."
@@ -268,8 +314,9 @@ class SolidMechanics(Physics):
                 raise InputError(
                     f"solid_mechanics: cross_section['{key}'] must be a positive number, not {value!r}."
                 )
-        if not self.foundation_modulus >= 0.0:
-            raise InputError("solid_mechanics: foundation_modulus must not be negative.")
+        for name in ("foundation_stiffness", "foundation_modulus"):
+            if not getattr(self, name) >= 0.0:
+                raise InputError(f"solid_mechanics: {name} must not be negative.")
         inertia.check_inertia(self)
         continuum.check_material(self)
         if self.formulation is not None and self.formulation not in FORMULATIONS:
@@ -288,7 +335,7 @@ class SolidMechanics(Physics):
                 f"{label(self.type_name, self.name)}: the mesh is a {'curve' if problem.mesh.dimension == 1 else 'surface'} in a space of {problem.mesh.space_dimension} dimensions; give formulation='{'truss' if problem.mesh.dimension == 1 else 'shell'}'."
             )
         if self.formulation is None:
-            if problem.coordinates == "axisymmetric":
+            if problem.coordinate_system == "axisymmetric":
                 self.formulation = "axisymmetric"
             elif problem.mesh.dimension == 3:
                 self.formulation = "three_dimensional"
@@ -298,10 +345,10 @@ class SolidMechanics(Physics):
                 )
         if (
             self.formulation in ("axisymmetric", "circular_plate")
-            and problem.coordinates != "axisymmetric"
+            and problem.coordinate_system != "axisymmetric"
         ):
             raise InputError(
-                f"{label(self.type_name, self.name)}: the {self.formulation} formulation needs dualmesh.Problem(mesh, coordinates='axisymmetric')."
+                f"{label(self.type_name, self.name)}: the {self.formulation} formulation needs dualmesh.engine.Problem(mesh, coordinate_system='axisymmetric')."
             )
         where = label(self.type_name, self.name)
         needed = {"plate": 2, "beam": 1, "circular_plate": 1}.get(self.formulation)
@@ -318,11 +365,11 @@ class SolidMechanics(Physics):
             raise InputError(
                 f"{where}: the {self.formulation} formulation takes {what}, so the thickness is not given."
             )
-        if self.body_force is not None:
+        if self.body_force_density is not None:
             components = 3 if self.formulation == "three_dimensional" else 2
-            if len(self.body_force) != components:
+            if len(self.body_force_density) != components:
                 raise InputError(
-                    f"{where}: body_force has {len(self.body_force)} values, and the {self.formulation} formulation needs {components}, one per component of the displacement."
+                    f"{where}: body_force_density has {len(self.body_force_density)} values, and the {self.formulation} formulation needs {components}, one per component of the displacement."
                 )
         if self.formulation in STRUCTURAL:
             # The one-point reduced integration of the shear unlocks the linear line and
@@ -343,12 +390,25 @@ class SolidMechanics(Physics):
         """The out-of-plane thickness of a plane problem: 1 m (per unit thickness) when not given."""
         return 1.0 if self.thickness is None else float(self.thickness)
 
-    def _third(self) -> str:
-        """The third variable of a beam or a circular plate."""
-        mixed = self.theory in ("Euler-Bernoulli", "classical") or (
+    def _mixed(self) -> bool:
+        """Whether a beam or a circular plate takes the mixed form, with a bending moment as its
+        third variable, in place of the displacement form with a section rotation."""
+        return self.theory in ("Euler-Bernoulli", "classical") or (
             self.theory == "Timoshenko" and self.beam_formulation != "displacement"
         )
-        return "bending_moment" if mixed else "phi"
+
+    def _third(self) -> str:
+        """The third variable of a beam or a circular plate: the bending moment of the mixed
+        form, or the section rotation of the displacement form."""
+        if self.formulation == "beam":
+            return "bending_moment" if self._mixed() else "section_rotation_x"
+        return "radial_bending_moment" if self._mixed() else "section_rotation_r"
+
+    def _load_names(self) -> list[str]:
+        """The parameters of the distributed loads of a structural formulation."""
+        if self.formulation == "beam":
+            return ["line_load", "axial_line_load"]
+        return ["surface_load", "in_plane_load"]
 
     def variable_names(self) -> list[str]:
         if self.formulation == "truss":
@@ -360,11 +420,17 @@ class SolidMechanics(Physics):
                 "rotation_z",
             ]
         if self.formulation == "plate":
-            return ["disp_x", "disp_y", "disp_z", "phi_x", "phi_y"]
+            return [
+                "displacement_x",
+                "displacement_y",
+                "displacement_z",
+                "section_rotation_x",
+                "section_rotation_y",
+            ]
         if self.formulation == "beam":
-            return ["disp_x", "disp_z", self._third()]
+            return ["displacement_x", "displacement_z", self._third()]
         if self.formulation == "circular_plate":
-            return ["disp_r", "disp_z", self._third()]
+            return ["displacement_r", "displacement_z", self._third()]
         if self.formulation == "axisymmetric":
             return vector_components(self.displacement, 2, axisymmetric=True) + (
                 ["damage"] if self.phase_field_fracture is not None else []
@@ -377,7 +443,7 @@ class SolidMechanics(Physics):
         return vector_components(self.displacement, dimension) + extra
 
     def _dimension(self) -> int:
-        return len([v for v in self.variable_names() if v.startswith("disp_")])
+        return len([v for v in self.variable_names() if v.startswith("displacement_")])
 
     def add_boundary_condition(self, condition, boundary=None, **parameters):
         # The free ends of a mixed beam or classical plate are derived from the end conditions when
@@ -388,9 +454,9 @@ class SolidMechanics(Physics):
             )
         if condition == "contact":
             return interfaces.add_contact(self, boundary, parameters)
-        if condition == "cohesive":
+        if condition == "cohesive_zone":
             return interfaces.add_cohesive_zone(self, boundary, parameters)
-        if condition == "rotation":
+        if condition == "rigid_rotation":
             return rotations.add_rotation(self, boundary, parameters)
         if is_condition_text(condition) and condition_sides(condition)[0] == "torque":
             return rotations.add_torque(self, condition_sides(condition)[1], boundary, parameters)
@@ -426,13 +492,13 @@ class SolidMechanics(Physics):
     def _fixed_variables(self) -> list[str]:
         # Clamped: every displacement and rotation; in the mixed forms the slope vanishes by
         # itself at a clamped end.
-        return [v for v in self.variable_names() if v != "bending_moment"]
+        return [v for v in self.variable_names() if v not in MOMENTS]
 
     def _initial_condition(self, variable: str):
         return inertia.initial_state(self, "displacement", variable)
 
     def _initial_velocity(self, variable: str):
-        return inertia.initial_state(self, "velocity", variable)
+        return inertia.initial_state(self, "displacement_rate", variable)
 
     @property
     def displacements(self) -> list[str]:
@@ -446,14 +512,46 @@ class SolidMechanics(Physics):
         exactly.  On a loaded boundary it is the load.  A plate or a beam gives the
         force along each of its displacements."""
         return {
-            v[len("disp_") :]: -self._problem.boundary_flux(v, boundary)
+            v[len("displacement_") :]: -self._problem.boundary_flux(v, boundary)
             for v in self.variable_names()
-            if v.startswith("disp_")
+            if v.startswith("displacement_")
         }
 
     def _variable_units(self) -> dict:
-        units = {"phi": "rad", "phi_x": "rad", "phi_y": "rad", "bending_moment": "N m"}
+        units = {"bending_moment": "N m", "radial_bending_moment": "N"}
+        rotations = ["section_rotation_x", "section_rotation_y", "section_rotation_r"]
+        units |= dict.fromkeys(rotations + ["rotation_x", "rotation_y", "rotation_z"], "rad")
+        # The axial strain of generalized plane strain and the damage are dimensionless.
+        units |= {"strain_zz": "", "damage": ""}
         return {v: units.get(v, "m") for v in self.variable_names()}
+
+    def _formula_units(self) -> dict:
+        """The parameters of a formula with their units.  ``temperature`` names a field."""
+        units = declared_units(self)
+        units.pop("temperature")
+        return units
+
+    def _lower_formulas(self, context) -> None:
+        """The formulas of the parameters with a unit, of the initial state, of the strain
+        energy and of the creep rate and the yield stress, as the engine takes them."""
+        super()._lower_formulas(context)
+        where = label(self.type_name, self.name)
+        initial = dict(self.initial_condition)
+        for key, unit in (("displacement", "m"), ("displacement_rate", "m/s")):
+            values = initial.get(key)
+            if isinstance(values, str):
+                values = list_items(values, None, f"{where}, initial {key}")
+            if isinstance(values, (list, tuple)):
+                initial[key] = context.lower_all(values, unit, where, f"initial {key}")
+        self.initial_condition = initial
+        if self.strain_energy is not None and self.strain_energy not in continuum.HYPERELASTIC:
+            self.strain_energy = strain_energy_formula(
+                self.strain_energy, f"{where}, strain_energy"
+            )
+        self.creep = continuum.lower_material_law(self.creep, "creep", context, where)
+        self.plasticity = continuum.lower_material_law(
+            self.plasticity, "plasticity", context, where
+        )
 
     def stress(self, z=None):
         """The stress at the element centres, one row per element.
@@ -485,7 +583,9 @@ class SolidMechanics(Physics):
 
     def _build(self, problem) -> None:
         if self.formulation in MEMBERS:
+            # The member checks its section, which its inertia reads, before the inertia.
             structures.build_member(self, problem)
+            inertia.build_inertia(self, problem)
             return
         inertia.build_inertia(self, problem)
         interfaces.build_interfaces(self, problem)

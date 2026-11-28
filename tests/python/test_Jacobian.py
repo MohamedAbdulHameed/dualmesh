@@ -74,7 +74,7 @@ def test_nonlinear_coefficients_and_a_jump_between_blocks(method):
     """k(u) = 1 + u^2 on one block and 3 (1 + u^2) on the other, and the
     absorption 0.5 u^3, at a state that is not a solution."""
     mesh = two_block_square()
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     # `k` is the property of the two parsed objects below, one per block.
     PDE = problem.add_physics(
         "general_form_PDE", variables="u", equations="-div(k*grad(u)) + 0.5*u^3 = 1"
@@ -106,7 +106,7 @@ def test_Navier_Stokes_in_the_pressure_formulation(method):
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=1.0, y_min=0.0, y_max=1.0, num_x_elements=3, num_y_elements=3
     )
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     flow = problem.add_physics("fluid_dynamics", formulation="equal_order", density=10.0)
     flow.add_boundary_condition(["velocity_x = 1", "velocity_y = 0"], boundary="top")
     flow.add_boundary_condition(

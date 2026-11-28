@@ -19,9 +19,9 @@ def faces(mesh, name):
 
 def test_boundary_condition_named_after_a_side_set():
     mesh = dualmesh.read_mesh(str(wrench_mesh_file))
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     for v in ("u", "v", "w"):
         problem.add_variable(v)
-    problem.add_boundary_condition("traction", "grip", variable="v", traction=-2.5e5)
+    problem.add_boundary_condition("traction", "grip", variable="v", value=-2.5e5)
     with pytest.raises(ValueError, match="the mesh has no boundary 'nut'"):
         problem.add_boundary_condition("Dirichlet", "nut", variable="u", value=0.0)

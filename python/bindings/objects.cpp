@@ -272,6 +272,21 @@ bindObjects(py::module_ & m)
           },
           "The parameters of this object with their values, and whether each value is the "
           "default (the user did not give it).")
+      .def(
+          "names",
+          [](const Object & object, const std::string & parameter)
+          {
+            const ParameterValue & value = object.parameters().getRaw(parameter);
+            if (const auto * list = std::get_if<std::vector<std::string>>(&value))
+              return *list;
+            if (const auto * one = std::get_if<std::string>(&value))
+              return one->empty() ? std::vector<std::string>{} : std::vector<std::string>{*one};
+            throw InputError("The parameter '" + parameter + "' of '" + object.name() +
+                             "' holds no names.");
+          },
+          py::arg("parameter"),
+          "The names that a parameter of names holds, such as the boundaries of a condition, as "
+          "a list: one name, several, or none.")
       .def("initial_setup", &Object::initialSetup);
 
   py::class_<ResidualObject, Object, std::shared_ptr<ResidualObject>>(m, "ResidualObject")

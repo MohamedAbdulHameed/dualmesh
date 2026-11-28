@@ -3,8 +3,8 @@
 // Adjoint sensitivities: the derivative of an objective functional of the
 // solution with respect to named parameters, at the cost of one adjoint
 // solve plus one residual assembly per parameter.
-#include "dualmesh/base/Console.h"
 #include "dualmesh/base/Problem.h"
+#include "dualmesh/core/Console.h"
 #include "dualmesh/core/Function.h"
 #include "dualmesh/linalg/LinearSolverChoice.h"
 
@@ -168,7 +168,7 @@ Problem::sensitivities(const Objective & objective,
 
   // The adjoint: J^T lambda = dg/dU.  Its matrix is that of a steady solve, and pcd, whose
   // F_p carries the convection of the forward equations, does not fit the transposed system.
-  if (user_choice(options.petsc_options).split.Schur == SchurApproximation::ConvectionDiffusion)
+  if (user_choice(options.PETSc_options).split.Schur == SchurApproximation::ConvectionDiffusion)
     throw InputError("sensitivities: the Schur approximation 'pcd' builds the convection of the "
                      "forward equations, which the adjoint (transposed) system does not have. Use "
                      "'-dualmesh_schur lsc' or 'pressure_mass', which take their operators from "

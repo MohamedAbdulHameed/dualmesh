@@ -62,14 +62,14 @@ assembleOperators(Problem & problem,
       projection::privateObject<MassEquation>(problem,
                                               "mass_conservation",
                                               "start_projection_divergence",
-                                              {{"variable", multiplier}, {"velocities", names}});
+                                              {{"variable", multiplier}, {"velocity", names}});
   std::vector<std::shared_ptr<IntegratedBC>> outflow;
   if (!boundaries.empty())
     outflow.push_back(projection::privateObject<IntegratedBC>(
         problem,
         "mass_flux",
         "start_projection_outflow",
-        {{"variable", multiplier}, {"velocities", names}, {"boundary", boundaries}}));
+        {{"variable", multiplier}, {"velocity", names}, {"boundary", boundaries}}));
   const auto diffusion = projection::privateObject<Kernel>(
       problem, "diffusion", "start_projection_laplacian", {{"variable", multiplier}});
   std::vector<const IntegratedBC *> conditions;
@@ -248,8 +248,9 @@ spreadDivergence(StartSystem & system, Vector & rhs)
   const Index nodes = problem.mesh().numNodes();
   const std::vector<Index> & global = system.numbering.node;
   const std::vector<char> & owned = system.numbering.owned;
-  // The measure of the test function of every node, over which the divergence is spread.
-  Vector volume = problem.nodeWeights(system.m);
+  // The integral of the test function of every node (the corner shape of a first-order
+  // multiplier), over which the divergence is spread.
+  Vector volume = problem.testWeights(system.m);
   parallel.addAtNodes(volume.data(), 1);
   double total = 0.0, measure = 0.0;
   for (Index i = 0; i < nodes; ++i)
@@ -500,7 +501,12 @@ projectInitialVelocity(Problem & problem,
   // The rows of the multiplier: its equation is D u = - D u_0.
   Vector rhs = -system.divergence(solution);
   if (enclosed)
+  {
+    // Data with a net flux give an enclosed flow no solution, and the rest is the error of the
+    // interpolation of the data, which is spread.
+    system.problem.flowSystem().checkPrescribedNetFlux(system.problem);
     spreadDivergence(system, rhs);
+  }
   const Vector du = solveCorrection(system, rhs, solution);
   return applyCorrection(system, du, solution);
 }

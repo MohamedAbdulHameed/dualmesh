@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy
 
+from ...model.engine_form import engine_text
 from ...parameters import InputError
 from ..base import boundary_names, label
 from .structures import MEMBERS
@@ -46,10 +47,10 @@ def axis(solid, where: str, parameters: dict) -> tuple[list[float], list[float]]
 
 
 def add_rotation(solid, boundary, parameters: dict):
-    """A prescribed rotation of a boundary by 'angle' (rad, an expression of t) about an axis:
+    """A prescribed rotation of a boundary by 'angle' (rad, a formula of t) about an axis:
     u = R (x - c) - (x - c), with R the rotation of Rodrigues at finite strain, and its
     linear part u = angle k x (x - c) at small strain, where a rotation is infinitesimal."""
-    where = f"{label(solid.type_name, solid.name)}, condition 'rotation'"
+    where = f"{label(solid.type_name, solid.name)}, condition 'rigid_rotation'"
     if (
         boundary is None
         or "angle" not in parameters
@@ -59,7 +60,7 @@ def add_rotation(solid, boundary, parameters: dict):
             f"{where}: give the boundary, the angle (rad), the center and, in three dimensions, the axis."
         )
     k, c = axis(solid, where, parameters)
-    angle = f"({parameters['angle']})"
+    angle = f"({solid._formula(parameters['angle'], 'rad', where, 'angle')})"
     r = [f"(x - {c[0]!r})", f"(y - {c[1]!r})", f"(z - {c[2]!r})"]
     cross = [
         f"({k[1]!r}*{r[2]} - {k[2]!r}*{r[1]})",
@@ -74,12 +75,12 @@ def add_rotation(solid, boundary, parameters: dict):
             value = f"(cos({angle}) - 1)*{r[i]} + sin({angle})*{cross[i]} + (1 - cos({angle}))*{along}*{k[i]!r}"
         else:
             value = f"{angle}*{cross[i]}"
-        solid._text_condition(f"{name} = {value}", boundary, {})
+        solid._text_condition(engine_text(f"{name} = {value}"), boundary, {})
     return None
 
 
 def add_torque(solid, torque: str, boundary, parameters: dict):
-    """A torque T (N m, an expression of t) on a boundary about an axis, as the traction
+    """A torque T (N m, a formula of t) on a boundary about an axis, as the traction
     T (k x r) / J of the torsion of a circular shaft, J = int |k x r|^2 dA the polar moment
     of the boundary (times the thickness of a plane problem): its moment about the axis is
     T, and its resultant is zero when the axis passes through the centroid of the boundary."""
@@ -89,6 +90,7 @@ def add_torque(solid, torque: str, boundary, parameters: dict):
             f"{where}: give the boundary, the center and, in three dimensions, the axis."
         )
     k, c = axis(solid, where, parameters)
+    torque = solid._formula(torque, "N m", where, "torque")
     names = boundary_names(boundary)
     J = solid._problem.mesh.sideset_polar_moment(names, k, c) * solid._plane_thickness()
     if not J > 0.0:
@@ -100,5 +102,5 @@ def add_torque(solid, torque: str, boundary, parameters: dict):
         f"({k[0]!r}*{r[1]} - {k[1]!r}*{r[0]})",
     ]
     components = [f"({torque})/{J!r}*{cross[i]}" for i in range(solid._dimension())]
-    solid._text_condition(f"traction = [{', '.join(components)}]", boundary, {})
+    solid._text_condition(engine_text(f"traction = [{', '.join(components)}]"), boundary, {})
     return None

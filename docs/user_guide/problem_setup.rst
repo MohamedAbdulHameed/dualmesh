@@ -1,12 +1,12 @@
-Setting up a problem in Python
-==============================
+Setting up a problem at the developer layer
+===========================================
 
-You describe a model at one of two levels.  The input, :class:`dualmesh.problem`
+You describe a model at one of two levels.  The input, :class:`dualmesh.Problem`
 or a case file that ``dualmesh run`` reads, names the physics and the conditions
 of a model (see :doc:`/user_guide/input`).  The object level, which this page
-describes, builds a :class:`dualmesh.Problem` from physics, variables, kernels,
-boundary conditions and property objects, and it reaches every object of the
-library.
+describes, is the developer layer that the input lowers onto.  It builds a
+:class:`dualmesh.engine.Problem` from physics, variables, kernels, boundary
+conditions and property objects, and it reaches every object of the library.
 
 .. contents::
    :local:
@@ -24,7 +24,7 @@ A problem holds a mesh and the equations on it.
    mesh = dualmesh.generate_rectangle_mesh(
        x_min=0.0, x_max=0.1, y_min=0.0, y_max=0.1, num_x_elements=10, num_y_elements=10
    )
-   problem = dualmesh.Problem(mesh, method="automatic", coordinates="cartesian")
+   problem = dualmesh.engine.Problem(mesh, method="automatic", coordinate_system="cartesian")
 
 ``method`` chooses the discretization.  The rest of the problem definition is
 the same for every method.
@@ -44,7 +44,7 @@ the same for every method.
    and every other physics takes FEM.  A problem takes one method, so a solid
    or a heat conduction beside such a flow takes DMCDM, which solves it too.
    The method is fixed at the first solve, so a flow that you add after it
-   needs the method given to :class:`~dualmesh.Problem`.
+   needs the method given to :class:`~dualmesh.engine.Problem`.
 
 The lower-case spellings ``"fem"`` and ``"dmcdm"`` are accepted.
 
@@ -81,12 +81,12 @@ when the problem is built at the first solve.
 
 .. code-block:: python
 
-   heat = problem.add_physics("heat_conduction", thermal_conductivity=20.0, heat_source=1.0e5)
+   heat = problem.add_physics("heat_conduction", thermal_conductivity=20.0, volumetric_heat_source=1.0e5)
    heat.add_boundary_condition("temperature = 313.15", boundary="left")
    heat.add_boundary_condition("heat_flux = 75*(temperature - 293.15)", boundary="top")
    problem.solve()
 
-The first argument of :meth:`~dualmesh.Problem.add_physics` is the type of the
+The first argument of :meth:`~dualmesh.engine.Problem.add_physics` is the type of the
 physics, and the keywords are its parameters.  The call returns the physics,
 and you refer to it through that object, here ``heat``.
 
@@ -103,13 +103,13 @@ and you refer to it through that object, here ``heat``.
        :math:`\rho c_p \partial T / \partial t + \nabla \cdot \mathbf{q} = s`
        with :math:`\mathbf{q} = -k \nabla T`, where :math:`s` is the heat
        source in :math:`\mathrm{W/m^3}`.  The heat capacity term is present
-       when both ``density`` and ``specific_heat`` are given.
+       when both ``density`` and ``specific_heat_capacity`` are given.
    * - ``general_form_PDE``
      - named by ``variables``
      - Equations written as text or given by their coefficients (see
        :doc:`/user_guide/equations`).
    * - ``solid_mechanics``
-     - ``disp_x``, ``disp_y``, ``disp_z``
+     - ``displacement_x``, ``displacement_y``, ``displacement_z``
      - The equilibrium of a solid.  ``formulation`` is ``plane_stress``,
        ``plane_strain``, ``generalized_plane_strain``, ``axisymmetric``,
        ``three_dimensional``, one of the structural formulations ``plate``,
@@ -140,8 +140,9 @@ on the side sets or node sets named by ``boundary``.
 
 * A variable of the physics on the left prescribes its value, for example
   ``"temperature = 300 + 10*y"`` or ``"velocity_x = 1"``.  The right side is a
-  number, the name of a registered function or an expression in :math:`x`,
-  :math:`y`, :math:`z` and :math:`t`.
+  number, the name of a registered function or a formula in :math:`x`,
+  :math:`y`, :math:`z` and :math:`t` in the unit of the left side (see
+  :ref:`problem-setup-formulas`).
 * The name of a flux of the physics on the left prescribes that flux.  For
   ``heat_conduction`` the name is ``heat_flux``, the heat flux along the outward
   unit normal :math:`\mathbf{n}`, :math:`\mathbf{n} \cdot \mathbf{q}`, which is
@@ -149,8 +150,8 @@ on the side sets or node sets named by ``boundary``.
   ``traction``, the surface traction
   :math:`\boldsymbol{\sigma} \cdot \mathbf{n}` in :math:`\mathrm{Pa}` with
   :math:`\boldsymbol{\sigma}` the Cauchy stress, ``total_force``, a force in
-  :math:`\mathrm{N}` spread uniformly over the boundary, and ``pressure``, the
-  traction :math:`-p\,\mathbf{n}` of a pressure :math:`p` in
+  :math:`\mathrm{N}` spread uniformly over the boundary, and ``surface_pressure``,
+  the traction :math:`-p\,\mathbf{n}` of a pressure :math:`p` in
   :math:`\mathrm{Pa}`.  A vector is written ``[a, b, c]``, one value per
   component.  For ``general_form_PDE`` the name is ``normal_flux``.  The right
   side of ``heat_flux``, ``traction`` and ``normal_flux`` may use the fields,
@@ -188,11 +189,11 @@ for heat transfer and a traction-free surface for a solid.
 * ``"contact"`` with ``primary``, ``secondary`` and, for friction,
   ``friction_coefficient``, and no ``boundary``: mortar contact of two
   surfaces.
-* ``"cohesive"`` with ``primary``, ``secondary``, ``strength`` in
-  :math:`\mathrm{Pa}` and ``toughness`` in :math:`\mathrm{J/m^2}`, and no
+* ``"cohesive_zone"`` with ``primary``, ``secondary``, ``cohesive_strength`` in
+  :math:`\mathrm{Pa}` and ``fracture_energy`` in :math:`\mathrm{J/m^2}`, and no
   ``boundary``: a cohesive zone between two surfaces that coincide at the
   start.
-* ``"rotation"`` with ``angle`` in :math:`\mathrm{rad}`, an expression of
+* ``"rigid_rotation"`` with ``angle`` in :math:`\mathrm{rad}`, an expression of
   :math:`t`, ``center`` and, in three dimensions, ``axis``: a prescribed
   rotation of the boundary.
 * ``"torque = ..."`` in :math:`\mathrm{N\,m}`, with ``center`` and, in three
@@ -200,7 +201,7 @@ for heat transfer and a traction-free surface for a solid.
 * ``"normal_displacement = ..."``: a displacement along the outward normal,
   with the tangential displacements free.
 
-``"rotation"`` and ``"torque"`` apply to the ``plane_strain``,
+``"rigid_rotation"`` and ``"torque"`` apply to the ``plane_strain``,
 ``plane_stress`` and ``three_dimensional`` formulations.
 
 Properties from property objects
@@ -208,7 +209,7 @@ Properties from property objects
 
 A material parameter of a physics that you leave out is read from the property
 of the same name.  This holds for ``thermal_conductivity`` of
-``heat_conduction`` and for ``youngs_modulus`` and ``poissons_ratio`` of
+``heat_conduction`` and for ``Young_modulus`` and ``Poisson_ratio`` of
 ``solid_mechanics``.  A property object on a block then supplies the value on
 that block:
 
@@ -230,25 +231,24 @@ Extra terms of a physics
 
 :meth:`~dualmesh.physics.Physics.add_kernel` adds a kernel of the object
 reference to the equations of a physics and fills in the variable when the
-physics has one.  A physics with several variables needs ``variable``.
-``heat_conduction`` also takes the word ``heat_source``, which adds a
-``body_force`` kernel:
+physics has one.  A physics with several variables needs ``variable``.  A heat
+source of some blocks only is a ``body_force`` kernel of ``heat_conduction``:
 
 .. code-block:: python
 
-   heat.add_kernel("heat_source", heat_source=1.0e5, block=["wall"])
+   heat.add_kernel("body_force", source=1.0e5, block=["wall"])
 
 Couple two physics
 ------------------
 
 A coupling joins two physics.  It takes each physics as the object that
-:meth:`~dualmesh.Problem.add_physics` returned:
+:meth:`~dualmesh.engine.Problem.add_physics` returned:
 
 .. code-block:: python
 
    heat = problem.add_physics("heat_conduction", thermal_conductivity=20.0)
    solid = problem.add_physics(
-       "solid_mechanics", youngs_modulus=200.0e9, poissons_ratio=0.3, formulation="plane_stress"
+       "solid_mechanics", Young_modulus=200.0e9, Poisson_ratio=0.3, formulation="plane_stress"
    )
    problem.add_coupling(
        "thermal_expansion",
@@ -278,7 +278,7 @@ the couplings before the first solve.
 ``nonisothermal_flow``
    The heat that a flow carries, :math:`\rho c_p \mathbf{v} \cdot \nabla T`
    with :math:`\mathbf{v}` the velocity in :math:`\mathrm{m/s}`, and with
-   :math:`\rho` and :math:`c_p` the ``density`` and ``specific_heat`` of
+   :math:`\rho` and :math:`c_p` the ``density`` and ``specific_heat_capacity`` of
    ``heat_conduction``, which the coupling needs.  With
    ``gravity`` and ``volumetric_expansion_coefficient`` it adds the Boussinesq
    buoyancy force :math:`-\rho \beta (T - T_0) \mathbf{g}` to the flow, with
@@ -303,7 +303,7 @@ Add a variable
 --------------
 
 A variable is one scalar unknown field.  A physics adds its own variables,
-and :meth:`~dualmesh.Problem.add_variable` adds one for the kernels that you add
+and :meth:`~dualmesh.engine.Problem.add_variable` adds one for the kernels that you add
 yourself:
 
 .. code-block:: python
@@ -337,7 +337,7 @@ A vector field, such as a displacement, is one variable per component.
    .. code-block:: python
 
       mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 16, 16, element_type="Quad9")
-      problem = dualmesh.Problem(mesh, method="FEM")
+      problem = dualmesh.engine.Problem(mesh, method="FEM")
       problem.add_variable("velocity_x")
       problem.add_variable("velocity_y")
       problem.add_variable("pressure", order="first")
@@ -394,12 +394,12 @@ with the kernel flux :math:`\hat{\mathbf{F}}` and the kernel source
 so the kernel flux is minus the physical flux.  The ``diffusion`` kernel of a
 temperature returns :math:`\hat{\mathbf{F}} = k \nabla T`, which is the physical flux
 :math:`\mathbf{F} = \mathbf{q} = -k \nabla T`.  The same sign holds at a
-boundary.  The ``flux`` of a ``Neumann`` condition is
+boundary.  The ``inflow`` of a ``Neumann`` condition is
 :math:`\mathbf{n} \cdot \hat{\mathbf{F}} = -\mathbf{n} \cdot \mathbf{F}`, the
 flux entering the body.
 
 The table gives the terms of common kernels in both forms.  :math:`D` is the
-``diffusivity`` of ``diffusion``, :math:`f` the ``value`` of ``body_force``,
+``diffusivity`` of ``diffusion``, :math:`f` the ``source`` of ``body_force``,
 :math:`c` the ``coefficient`` of ``reaction`` or ``time_derivative``, and
 :math:`p_e` the dimensionless ``exponent`` of ``reaction``.
 
@@ -430,7 +430,7 @@ convection-diffusion-reaction equation from three kernels.
 Add the kernels
 ~~~~~~~~~~~~~~~
 
-:meth:`~dualmesh.Problem.add_kernel` takes the type name of the kernel and its
+:meth:`~dualmesh.engine.Problem.add_kernel` takes the type name of the kernel and its
 parameters as keywords.  This steady heat conduction problem in a plate of
 side :math:`0.1\ \mathrm{m}` has a fixed temperature on the left, a convection
 condition on the top and insulated sides elsewhere:
@@ -442,10 +442,10 @@ condition on the top and insulated sides elsewhere:
    mesh = dualmesh.generate_rectangle_mesh(
        x_min=0.0, x_max=0.1, y_min=0.0, y_max=0.1, num_x_elements=10, num_y_elements=10
    )
-   problem = dualmesh.Problem(mesh, method="DMCDM")
+   problem = dualmesh.engine.Problem(mesh, method="DMCDM")
    problem.add_variable("temperature", initial_condition=293.15, unit="K")
    problem.add_kernel("diffusion", variable="temperature", diffusivity=20.0)
-   problem.add_kernel("body_force", variable="temperature", value=1.0e5)
+   problem.add_kernel("body_force", variable="temperature", source=1.0e5)
    problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=313.15)
    problem.add_boundary_condition(
        "Robin", "top", variable="temperature", transfer_coefficient=75.0, ambient_value=293.15
@@ -454,14 +454,14 @@ condition on the top and insulated sides elsewhere:
 
 ``variable`` takes one variable or a list, which adds the object once for each
 variable.  The call returns the object, the last one for a list, which
-:meth:`~dualmesh.Problem.kernel_boundary_flux` accepts.
+:meth:`~dualmesh.engine.Problem.kernel_boundary_flux` accepts.
 
 .. _problem-setup-boundary-conditions:
 
 Add a boundary condition
 ------------------------
 
-:meth:`~dualmesh.Problem.add_boundary_condition` takes the type of the
+:meth:`~dualmesh.engine.Problem.add_boundary_condition` takes the type of the
 condition, the side sets or node sets of ``boundary``, and the parameters of the
 condition.  It refuses a boundary that the mesh does not have and names the
 closest one.  The conditions belong to three categories.
@@ -472,11 +472,11 @@ the flux entering the body.  ``Robin`` prescribes
 :math:`\mathbf{n} \cdot \hat{\mathbf{F}} = q_0 - h_\mathrm{c} (u - u_\infty)`,
 with :math:`h_\mathrm{c}` the transfer coefficient
 (``transfer_coefficient``), :math:`u_\infty` the ambient value
-(``ambient_value``) and :math:`q_0` the prescribed part (``flux``).  For heat
+(``ambient_value``) and :math:`q_0` the prescribed part (``inflow``).  For heat
 transfer, :math:`h_\mathrm{c}` is in :math:`\mathrm{W/(m^2\,K)}`.
 A radiation condition is a ``Neumann`` condition with the flux of grey-body
-radiation.  The ``traction`` and ``pressure`` of a solid are integrated
-conditions too.
+radiation.  The ``traction`` and ``pressure`` objects of a solid are
+integrated conditions too.
 
 A nodal condition prescribes the value at nodes.  ``Dirichlet`` writes the
 value into the solution at every node of the boundary.  ``point_Dirichlet``
@@ -533,15 +533,15 @@ factors on the properties it computes, for sensitivity studies.
 Add a point source
 ------------------
 
-:meth:`~dualmesh.Problem.add_point_source` applies a concentrated source at
+:meth:`~dualmesh.engine.Problem.add_point_source` applies a concentrated source at
 nodes, a force for a displacement or a heat rate in :math:`\mathrm{W}` for a
-temperature.  ``value`` is the magnitude.  ``points`` gives the loaded points,
+temperature.  ``source`` is the magnitude.  ``points`` gives the loaded points,
 one list of coordinates each, and ``boundary`` the side sets or node sets whose
 nodes carry the load:
 
 .. code-block:: python
 
-   problem.add_point_source(variable="temperature", value=50.0, points=[[0.05, 0.05]])
+   problem.add_point_source(variable="temperature", source=50.0, points=[[0.05, 0.05]])
 
 Each point moves to the nearest node of the mesh, however far that node is.  A
 positive value adds heat, or acts along the positive direction of the
@@ -560,7 +560,7 @@ lists them with the parameters of its object.
    * - Objects
      - Parameters
    * - Kernels and integrated conditions
-     - ``variable``, ``block``, ``quadrature``, ``reduced_integration``, and
+     - ``variable``, ``block``, ``quadrature``, ``integration``, and
        ``boundary`` for the conditions
    * - Nodal conditions
      - ``variable``, ``boundary``
@@ -582,13 +582,14 @@ lists them with the parameters of its object.
    whole control domain).  The names are case-sensitive (see
    :doc:`/theory/elements`).
 
-``reduced_integration``
-   When true, the solution and its gradient are evaluated at the centroid of
-   the element, and the integration keeps the rule of ``quadrature``.  This is
-   selective reduced integration [HughesCohenHaroun1978]_.  It removes locking
-   in the transverse shear term of a thin beam or plate and in the penalty term
-   of an incompressible flow.  On a bending or diffusion term it degrades the
-   accuracy, so the default is false.
+``integration``
+   ``"full"`` or ``"reduced"``.  With ``"reduced"``, the solution and its
+   gradient are evaluated at the centroid of the element, and the integration
+   keeps the rule of ``quadrature``.  This is selective reduced integration
+   [HughesCohenHaroun1978]_.  It removes locking in the transverse shear term
+   of a thin beam or plate and in the penalty term of an incompressible flow.
+   On a bending or diffusion term it degrades the accuracy, so the default is
+   ``"full"``.
 
 Whether a steady solve ramps an object when it continues a problem that does
 not converge depends on the type of the object (see :doc:`/user_guide/solving`).
@@ -604,27 +605,27 @@ kind ``real or function`` takes four kinds of value:
 .. code-block:: python
 
    # A constant.
-   problem.add_kernel("body_force", variable="u", value=2.5)
+   problem.add_kernel("body_force", variable="u", source=2.5)
 
    # An expression, as text or compiled first.
-   problem.add_kernel("body_force", variable="u", value="sin(pi*x)*sin(pi*y)")
-   problem.add_kernel("body_force", variable="u", value=dualmesh.parsed_function("sin(pi*x)*sin(pi*y)"))
+   problem.add_kernel("body_force", variable="u", source="sin(pi*x)*sin(pi*y)")
+   problem.add_kernel("body_force", variable="u", source=dualmesh.parsed_function("sin(pi*x)*sin(pi*y)"))
 
    # The name of a function registered on the problem.
    problem.add_function("ramp", lambda x, y, z, t: min(t, 1.0))
-   problem.add_kernel("body_force", variable="u", value="ramp")
+   problem.add_kernel("body_force", variable="u", source="ramp")
 
    # A Python callable of (x, y, z, t).
-   problem.add_kernel("body_force", variable="u", value=lambda x, y, z, t: x * x + y)
+   problem.add_kernel("body_force", variable="u", source=lambda x, y, z, t: x * x + y)
 
 A text that is not the name of a registered function is an expression.  Which
 names an expression may use depends on the parameter, and the description of
 the parameter states it.
 
-* A value such as ``value`` of ``body_force`` or ``Dirichlet`` is a function of
+* A value such as ``source`` of ``body_force`` or ``value`` of ``Dirichlet`` is a function of
   :math:`x`, :math:`y`, :math:`z` and :math:`t`.
 * A coefficient such as ``diffusivity`` of ``diffusion``, ``coefficient`` of
-  ``reaction`` or ``flux`` of ``Neumann`` may also use the fields, their
+  ``reaction`` or ``inflow`` of ``Neumann`` may also use the fields, their
   gradients as ``grad_x(u)``, ``grad_y(u)`` and ``grad_z(u)``, the symbol
   ``eigenvalue`` of an eigenvalue study, the registered functions, the element
   fields and the properties of the property objects added before it.
@@ -664,6 +665,60 @@ position at which it fails to parse.  The formulas of the input and the
 equations of ``general_form_PDE`` use a larger language, with units, vectors,
 tensors and derivatives, which the library writes in this one (see
 :doc:`/user_guide/input` and :doc:`/user_guide/equations`).
+
+.. _problem-setup-formulas:
+
+Formulas of a physics and expressions of an object
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The level of the call that reads a text sets its language.
+
+The physics level
+   A parameter with a unit of :meth:`~dualmesh.engine.Problem.add_physics` or
+   :meth:`~dualmesh.engine.Problem.add_coupling`, and the right side of a boundary
+   condition of a physics, take a formula of the input (see
+   :ref:`input-formulas`).  The code checks its dimension against the unit of
+   the parameter, which ``dualmesh describe`` prints.  A bare number is a value
+   in SI units and takes the unit that its term needs.  A number in square
+   brackets with its unit, such as ``[250 MPa]``, is converted to SI.  The
+   formula reads the position :math:`x`, :math:`y` and :math:`z` in
+   :math:`\mathrm{m}`, with :math:`x` the radius and :math:`y` the axial
+   coordinate in axisymmetric coordinates, the time :math:`t` in
+   :math:`\mathrm{s}`, the fields by their standard names, the variables of
+   the problem in their units and the physical constants by name:
+
+   .. code-block:: python
+
+      heat = problem.add_physics(
+          "heat_conduction",
+          thermal_conductivity="1/(0.0375 + 2.165e-4*temperature)",
+          volumetric_heat_source="[1 MW/m^3]*exp(-x/[0.01 m])",
+      )
+      heat.add_boundary_condition(
+          "temperature = [300 K] + [50 K]*sin(pi*t/[600 s])", boundary="left"
+      )
+
+   The code refuses a term that no bare number scales, such as
+   ``exp(temperature)``, ``sin(x)`` or ``temperature + x``, and a formula
+   whose dimension differs from the unit of its parameter, such as a heat flux
+   given as ``volumetric_heat_source``.
+
+The object level
+   :meth:`~dualmesh.engine.Problem.add_kernel`, :meth:`~dualmesh.engine.Problem.add_property`,
+   :meth:`~dualmesh.engine.Problem.add_function`, the ``initial_condition`` of
+   :meth:`~dualmesh.engine.Problem.add_variable`,
+   :meth:`~dualmesh.engine.Problem.add_boundary_condition`, the
+   :meth:`~dualmesh.physics.Physics.add_kernel` of a physics and the
+   parameters of the objects take an expression of the language above.  These
+   parameters carry no unit, so their numbers are SI values and carry no
+   brackets:
+
+   .. code-block:: python
+
+      problem.add_kernel("body_force", variable="temperature", source="1e6*exp(-x/0.01)")
+
+The equations of ``general_form_PDE`` carry no units (see
+:doc:`/user_guide/equations`).
 
 Find what exists
 ----------------
@@ -727,7 +782,7 @@ coefficient in :math:`\mathrm{1/K}`:
    problem.add_kernel(NonlinearConduction(variable="temperature", k0=20.0, b=1.0e-3))
 
 The constructor takes ``variable``, ``name``, ``block``, ``quadrature`` (default
-``"automatic"``, as for the built-in kernels) and ``reduced_integration``.  Every other keyword becomes an
+``"automatic"``, as for the built-in kernels) and ``integration``.  Every other keyword becomes an
 attribute, here ``self.k0`` and ``self.b``, and an entry of
 ``self.parameters``.  ``self.variable`` is the index of the variable once the
 problem is set up.

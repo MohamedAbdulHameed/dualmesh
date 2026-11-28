@@ -18,15 +18,15 @@ published_tip_displacements = {"0.2 MN": 0.1597, "1 MN": 0.5213, "5 MN": 1.3087}
 
 
 def bar(load, cells=8):
-    rod = dualmesh.problem(mesh={"segment": {"length": "1 m", "cells": cells}})
-    rod.model(
+    rod = dualmesh.Problem({"mesh": {"segment": {"length": "1 m", "cells": cells}}})
+    rod.models(
         "bar",
         unknown={"axial_displacement": {"unit": "m"}},
         expressions={"axial_strain": {"unit": "1", "value": "dot(grad(axial_displacement), [1])"}},
         flux="axial_stiffness*(1 + 1.5*axial_strain + 0.5*axial_strain^2)*grad(axial_displacement)",
         flux_name="axial_force",
     )
-    rod.properties(axial_stiffness={"unit": "N", "value": "1 MN"})
+    rod.properties(axial_stiffness="1 MN")
     rod.boundary_conditions("left", axial_displacement="0 m")
     rod.boundary_conditions("right", axial_force=load)
     return rod

@@ -2,7 +2,7 @@ A model of your own
 ===================
 
 In this tutorial, you write the balance law of a bar in large deformation as a
-model of your own in the input, :class:`dualmesh.problem`, and you compare
+model of your own in the input, :class:`dualmesh.Problem`, and you compare
 its tip displacement with Example 6.2.4 of [Reddy2024]_.  A model holds the
 storage, the flux and the source of one scalar unknown, as formulas with
 units, and the input differentiates them for Newton's method.
@@ -51,8 +51,8 @@ takes the load and the number of cells, eight by default.
 
    .. literalinclude:: ../../examples/large_deformation_bar.py
       :language: python
-      :start-at: rod = dualmesh.problem(
-      :end-at: rod = dualmesh.problem(
+      :start-at: rod = dualmesh.Problem(
+      :end-at: rod = dualmesh.Problem(
       :dedent: 4
 
 2. Add the model.  The unknown ``axial_displacement`` declares its unit, the
@@ -62,7 +62,7 @@ takes the load and the number of cells, eight by default.
 
    .. literalinclude:: ../../examples/large_deformation_bar.py
       :language: python
-      :start-at: rod.model(
+      :start-at: rod.models(
       :end-before: rod.properties(
       :dedent: 4
 

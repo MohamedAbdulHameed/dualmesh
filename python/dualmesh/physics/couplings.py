@@ -137,9 +137,9 @@ class NonisothermalFlow(Coupling):
         heat, flow = self.heat_conduction, self.fluid_dynamics
         # The energy equation takes one density and one specific heat, those of the heat_conduction
         # physics, in its heat capacity term, its convection and their stabilisation.
-        if heat.specific_heat is None:
+        if heat.specific_heat_capacity is None:
             raise InputError(
-                "nonisothermal_flow: the flow carries the heat rho c_p v . grad T, so the heat_conduction physics needs its density and specific_heat. A non-dimensional problem gives the values of its equations, such as specific_heat = 1."
+                "nonisothermal_flow: the flow carries the heat rho c_p v . grad T, so the heat_conduction physics needs its density and specific_heat_capacity. A non-dimensional problem gives the values of its equations, such as specific_heat_capacity = 1."
             )
         numbers = (int, float)
         if (
@@ -169,7 +169,7 @@ class NonisothermalFlow(Coupling):
             problem.add_kernel(
                 "heat_streamline_stabilization",
                 variable=heat.temperature,
-                velocities=list(flow.velocities),
+                velocity=list(flow.velocities),
                 **restrict,
             )
         if self.gravity is None:
@@ -190,7 +190,7 @@ class NonisothermalFlow(Coupling):
                 problem.add_kernel(
                     "Boussinesq_buoyancy",
                     variable=variable,
-                    velocities=list(flow.velocities),
+                    velocity=list(flow.velocities),
                     temperature=heat.temperature,
                     gravity=list(self.gravity),
                     density=density,

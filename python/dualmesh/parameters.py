@@ -93,7 +93,7 @@ def keyword_checked(cls):
     cls.__init__ = checked_init
 
     def checked_setattr(self, name, value):
-        # A parameter can be set as an attribute (output.file_base = "plate").
+        # A parameter can be set as an attribute (output.file = "results/plate").
         # A misspelled name is refused, so that it does not create a new
         # attribute that nothing reads.
         if not name.startswith("_") and name not in _names(cls) and not hasattr(type(self), name):

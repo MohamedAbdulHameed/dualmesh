@@ -403,7 +403,7 @@ and refining the mesh does not help, because it multiplies constraints and
 unknowns in the same proportion.  The one-point rule imposes :math:`N_e`
 constraints, two unknowns per constraint, the ratio of the continuum problem.
 ``penalty_incompressibility`` therefore defaults to the ``"midpoint"``
-``quadrature`` and to ``reduced_integration = true``, which evaluates the
+``quadrature`` and to ``integration = "reduced"``, which evaluates the
 velocity gradients at the centroid of the element.  This is selective reduced
 integration [MalkusHughes1978]_: the viscous term keeps its full rule.
 
@@ -464,9 +464,9 @@ weighs each node as the lumped rule does: by the measure of its control domain
 under DMCDM and by the integral of its shape function under FEM, each with the
 coordinate factor inside the integral.  When a viscosity, a density or a source depends on the
 pressure, the level changes the flow, and the solve stops with an error that
-asks for the pressure at a point,
-``flow.add_boundary_condition("pressure = 0", point=[...])``, or for a
-pressure or traction condition.
+asks for a pressure or traction condition on a boundary, or for the pressure
+at a point, which the developer layer sets with
+``flow.add_boundary_condition("pressure = 0", point=[...])``.
 
 The held unknown replaces one mass equation, so a net flux
 :math:`\oint_{\partial\Omega} \mathbf{v}_h \cdot \mathbf{n} \,\mathrm{d}S \ne 0`
@@ -782,7 +782,7 @@ dependence comes from the weight of the divergence.  Above the cap the discrete
 velocity has a divergence that grows with the step, and the advection, which
 carries this velocity in the non-conservative form, no longer conserves the
 momentum exactly.  The error estimate of a step cannot see this change of the
-discretization.  So the adaptive time steppers keep every step at most
+discretization.  So the adaptive step controls keep every step at most
 :math:`b_0 \tau_P`, with the smallest :math:`\tau_P` of the cells at the
 velocity reached.  This :math:`b_0` is that of a constant step of the order of
 the next step: 1, 3/2 and 11/6 for BDF1, BDF2 and BDF3.  A step shorter than
@@ -824,12 +824,12 @@ DMCDM.  The matrices and their preconditioners are kept as long as
 :math:`b_0 / \Delta t` is unchanged.  A source that does not change is
 projected once.
 
-**The time step.**  The default ``"error"`` time stepper of
+**The time step.**  The default step control ``{"by": "error"}`` of
 ``solve_transient`` compares each step with the polynomial through the last
 accepted states, extrapolated to the end of the step
-(:doc:`nonlinear_and_time`).  The ``"cfl"`` time stepper chooses
+(:doc:`nonlinear_and_time`).  The step control ``{"by": "Courant"}`` chooses
 each step to keep the Courant number :math:`C = \Delta t \max_e
-|\mathbf{v}|_e / h_e` at ``courant_number`` (default 0.5), with
+|\mathbf{v}|_e / h_e` at ``Courant_number`` (default 0.5), with
 :math:`|\mathbf{v}|_e` the largest speed at the nodes of element :math:`e` and
 :math:`h_e` its size.
 
@@ -867,7 +867,7 @@ body force
 
 so fluid warmer than :math:`T_0` rises.  The kernel ``Boussinesq_buoyancy``
 adds it to the equation of one velocity component, with the parameters
-``temperature``, ``velocities``, ``gravity``, ``density`` (default 1),
+``temperature``, ``velocity``, ``gravity``, ``density`` (default 1),
 ``volumetric_expansion_coefficient`` and ``reference_temperature`` (default 0).
 The ``nonisothermal_flow`` coupling adds it for every component with a non-zero
 gravity when you give both ``gravity``, with one component per velocity

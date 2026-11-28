@@ -98,9 +98,9 @@ Each group of optional dependencies is an extra of ``pip install``, as in
    * - ``linalg``
      - SciPy 1.7 or newer
      - Solve eigenvalue problems with
-       :meth:`dualmesh.Problem.solve_eigenvalue` and
-       :meth:`dualmesh.Problem.solve_buckling`, and get the sparse Jacobian of
-       :meth:`dualmesh.Problem.linear_system`.
+       :meth:`dualmesh.engine.Problem.solve_eigenvalue` and
+       :meth:`dualmesh.engine.Problem.solve_buckling`, and get the sparse Jacobian of
+       :meth:`dualmesh.engine.Problem.linear_system`.
    * - ``test``
      - pytest 7.0 or newer, meshio, SymPy, SciPy and PyYAML
      - Run the test suite.
@@ -138,7 +138,7 @@ The CMake options of the build are:
      - Downloads gslib 1.0.9, the gather-scatter library of Nek5000, checks it
        against its SHA-256 sum and builds it with ``make`` and the MPI C
        compiler.  gslib provides ``gather_scatter="gslib"`` of
-       :class:`dualmesh.Problem`.
+       :class:`dualmesh.engine.Problem`.
    * - ``DUALMESH_MAX_AD_DERIVATIVES``
      - ``96``
      - The largest number of derivatives that automatic differentiation seeds

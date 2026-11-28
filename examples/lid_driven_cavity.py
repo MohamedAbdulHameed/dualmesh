@@ -56,17 +56,18 @@ published_u = [
 
 
 def cavity():
-    flow = dualmesh.problem(
-        mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [16, 20], "grading": [1, 0.964]}},
-        method="DMCDM",
-    )
-    flow.physics("fluid_dynamics", formulation="penalty")
+    flow = dualmesh.Problem()
+    flow.mesh(rectangle={"size": ["1 m", "1 m"], "cells": [16, 20], "grading": [1, 0.964]})
+    flow.method("DMCDM")
+    flow.physics("fluid_dynamics", formulation="penalty", penalty_parameter="1e8 Pa*s")
     flow.properties(density="1000 kg/m^3", dynamic_viscosity="1 Pa*s")
     for wall in ("left", "right", "bottom"):
         flow.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
     flow.boundary_conditions("top", velocity=["1 m/s", "0 m/s"])
-    flow.postprocessor(
-        "centreline", line="velocity_x", from_=["0.5 m", "0 m"], to=["0.5 m", "1 m"], points=33
+    flow.postprocessors(
+        "centreline",
+        value="velocity_x",
+        line={"from": ["0.5 m", "0 m"], "to": ["0.5 m", "1 m"], "count": 33},
     )
     flow.output(file="cavity", fields=["velocity"])
     return flow

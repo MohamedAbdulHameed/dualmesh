@@ -46,10 +46,10 @@ SolidMechanicsSystem::displacementGroups(const Problem & problem) const
   for (const auto & material : problem.properties())
   {
     const auto & p = material->parameters();
-    if (!p.has("displacements") || !p.isSet("displacements"))
+    if (!p.has("displacement") || !p.isSet("displacement"))
       continue;
     std::vector<int> group;
-    for (const auto & name : p.getStringList("displacements"))
+    for (const auto & name : p.getStringList("displacement"))
       for (int v = 0; v < nv; ++v)
         if (problem.variable(v).name == name)
           group.push_back(v);

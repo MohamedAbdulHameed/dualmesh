@@ -12,29 +12,29 @@ import pytest
 
 def plane_elasticity_problem(
     mesh,
-    youngs_modulus,
-    poissons_ratio,
+    Young_modulus,
+    Poisson_ratio,
     thickness=1.0,
     formulation="plane_stress",
     method="dmcdm",
     coordinates="cartesian",
 ):
     """Set up a two-dimensional elasticity problem with displacements (u, v)."""
-    problem = dualmesh.Problem(mesh, method=method, coordinates=coordinates)
+    problem = dualmesh.engine.Problem(mesh, method=method, coordinate_system=coordinates)
     problem.add_variable("u")
     problem.add_variable("v")
     problem.add_property(
         "small_strain_stress",
-        displacements=["u", "v"],
+        displacement=["u", "v"],
         formulation=formulation,
-        youngs_modulus=youngs_modulus,
-        poissons_ratio=poissons_ratio,
+        Young_modulus=Young_modulus,
+        Poisson_ratio=Poisson_ratio,
     )
     for variable in ("u", "v"):
         problem.add_kernel(
             "stress_divergence",
             variable=variable,
-            displacements=["u", "v"],
+            displacement=["u", "v"],
             thickness=thickness,
         )
     return problem
@@ -42,23 +42,23 @@ def plane_elasticity_problem(
 
 def test_example_9_8_1_uniform_edge_stress():
     """A quadrant of a plate under uniform edge stress: u(a) = t0 a / E exactly."""
-    youngs_modulus, poissons_ratio = 207.0e9, 0.25
+    Young_modulus, Poisson_ratio = 207.0e9, 0.25
     edge_stress, side, thickness = 1.0e6, 1.0, 0.01
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=side, y_min=0.0, y_max=side, num_x_elements=4, num_y_elements=4
     )
-    problem = plane_elasticity_problem(mesh, youngs_modulus, poissons_ratio, thickness=thickness)
+    problem = plane_elasticity_problem(mesh, Young_modulus, Poisson_ratio, thickness=thickness)
     problem.add_boundary_condition("Dirichlet", "left", variable="u", value=0.0)
     problem.add_boundary_condition("Dirichlet", "bottom", variable="v", value=0.0)
     problem.add_boundary_condition(
         "traction",
         "right",
         variable="u",
-        traction=edge_stress,
+        value=edge_stress,
     )
     problem.solve()
 
-    expected = edge_stress * side / youngs_modulus  # 0.4831e-5 m
+    expected = edge_stress * side / Young_modulus  # 0.4831e-5 m
     right_edge = problem.mesh.boundary_nodes("right")
     assert problem.values("u")[right_edge] == pytest.approx(expected, rel=1e-12)
     assert expected == pytest.approx(0.4831e-5, rel=1e-3)
@@ -83,7 +83,7 @@ def test_example_9_8_2_plate_with_edge_load(
 ):
     """Table 9.8.1 (DMCDM rows): cantilevered plate under a uniform edge load."""
     width, height, thickness = 120.0, 160.0, 0.036
-    youngs_modulus, poissons_ratio = 30.0e6, 0.25
+    Young_modulus, Poisson_ratio = 30.0e6, 0.25
     edge_load = 10.0  # In lb/in: the force per unit length of the edge
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0,
@@ -93,14 +93,14 @@ def test_example_9_8_2_plate_with_edge_load(
         num_x_elements=num_elements,
         num_y_elements=num_elements,
     )
-    problem = plane_elasticity_problem(mesh, youngs_modulus, poissons_ratio, thickness=thickness)
+    problem = plane_elasticity_problem(mesh, Young_modulus, Poisson_ratio, thickness=thickness)
     for variable in ("u", "v"):
         problem.add_boundary_condition("Dirichlet", "left", variable=variable, value=0.0)
     problem.add_boundary_condition(
         "traction",
         "right",
         variable="u",
-        traction=edge_load / thickness,
+        value=edge_load / thickness,
     )
     problem.solve()
 
@@ -117,16 +117,16 @@ def test_example_9_8_2_plate_with_edge_load(
     assert stress[element, 0] == pytest.approx(stress_xx, rel=2e-4)
 
 
-def pressurized_cylinder_exact(radius, inner, outer, pressure, youngs_modulus, poissons_ratio):
+def pressurized_cylinder_exact(radius, inner, outer, pressure, Young_modulus, Poisson_ratio):
     """Plane-strain thick cylinder under internal pressure (Reddy, Eq. 9.9.24)."""
-    factor = pressure * inner**2 * (1 + poissons_ratio) / (youngs_modulus * (outer**2 - inner**2))
-    return factor * ((1 - 2 * poissons_ratio) * radius + outer**2 / radius)
+    factor = pressure * inner**2 * (1 + Poisson_ratio) / (Young_modulus * (outer**2 - inner**2))
+    return factor * ((1 - 2 * Poisson_ratio) * radius + outer**2 / radius)
 
 
 def pressurized_cylinder(element_type, radial_elements, angular_elements, method="dmcdm"):
     """Quarter of the thick cylinder of Section 9.9.4.1 under internal pressure."""
     inner, outer = 0.05, 0.1
-    pressure, youngs_modulus, poissons_ratio = 120.0e6, 200.0e9, 0.3
+    pressure, Young_modulus, Poisson_ratio = 120.0e6, 200.0e9, 0.3
     mesh = dualmesh.generate_annulus_mesh(
         inner_radius=inner,
         outer_radius=outer,
@@ -137,7 +137,7 @@ def pressurized_cylinder(element_type, radial_elements, angular_elements, method
         element_type=element_type,
     )
     problem = plane_elasticity_problem(
-        mesh, youngs_modulus, poissons_ratio, formulation="plane_strain", method=method
+        mesh, Young_modulus, Poisson_ratio, formulation="plane_strain", method=method
     )
     # Symmetry: no normal displacement on the two straight edges.
     problem.add_boundary_condition("Dirichlet", "start", variable="v", value=0.0)
@@ -147,8 +147,8 @@ def pressurized_cylinder(element_type, radial_elements, angular_elements, method
             "pressure",
             "inner",
             variable=variable,
-            displacements=["u", "v"],
-            pressure=pressure,
+            displacement=["u", "v"],
+            value=pressure,
         )
     problem.solve()
     radial_displacement = problem.values("u") * 1e3  # Metres -> millimetres
@@ -182,13 +182,13 @@ def test_example_9_9_4_1_pressurized_cylinder_quadrilaterals(
 
 def test_pressurized_cylinder_converges_to_the_analytical_solution():
     inner, outer = 0.05, 0.1
-    pressure, youngs_modulus, poissons_ratio = 120.0e6, 200.0e9, 0.3
+    pressure, Young_modulus, Poisson_ratio = 120.0e6, 200.0e9, 0.3
     exact_inner = (
-        pressurized_cylinder_exact(inner, inner, outer, pressure, youngs_modulus, poissons_ratio)
+        pressurized_cylinder_exact(inner, inner, outer, pressure, Young_modulus, Poisson_ratio)
         * 1e3
     )
     exact_outer = (
-        pressurized_cylinder_exact(outer, inner, outer, pressure, youngs_modulus, poissons_ratio)
+        pressurized_cylinder_exact(outer, inner, outer, pressure, Young_modulus, Poisson_ratio)
         * 1e3
     )
     assert exact_inner == pytest.approx(0.05720, abs=1e-5)  # Table 9.9.1
@@ -230,8 +230,8 @@ def test_triangles_reproduce_the_finite_element_method_in_elasticity():
                 "pressure",
                 "inner",
                 variable=variable,
-                displacements=["u", "v"],
-                pressure=120.0e6,
+                displacement=["u", "v"],
+                value=120.0e6,
             )
         problem.solve()
         solutions.append(problem.values("u"))
@@ -258,13 +258,13 @@ def test_plate_with_a_circular_hole_stress_concentration():
         "traction",
         "outer",
         variable="u",
-        traction=lambda x, y, z, t: applied_stress * x / math.hypot(x, y),
+        value=lambda x, y, z, t: applied_stress * x / math.hypot(x, y),
     )
     problem.add_boundary_condition(
         "traction",
         "outer",
         variable="v",
-        traction=0.0,
+        value=0.0,
     )
     problem.solve()
 
@@ -282,43 +282,43 @@ def test_plate_with_a_circular_hole_stress_concentration():
 def test_axisymmetric_pressurized_cylinder_matches_plane_strain():
     """The same cylinder solved as a one-dimensional axisymmetric problem."""
     inner, outer = 0.05, 0.1
-    pressure, youngs_modulus, poissons_ratio = 120.0e6, 200.0e9, 0.3
+    pressure, Young_modulus, Poisson_ratio = 120.0e6, 200.0e9, 0.3
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=inner, x_max=outer, y_min=0.0, y_max=0.01, num_x_elements=40, num_y_elements=1
     )
-    problem = dualmesh.Problem(mesh, coordinates="axisymmetric")
+    problem = dualmesh.engine.Problem(mesh, coordinate_system="axisymmetric")
     problem.add_variable("u")
     problem.add_variable("v")
     problem.add_property(
         "small_strain_stress",
-        displacements=["u", "v"],
+        displacement=["u", "v"],
         formulation="axisymmetric",
-        youngs_modulus=youngs_modulus,
-        poissons_ratio=poissons_ratio,
+        Young_modulus=Young_modulus,
+        Poisson_ratio=Poisson_ratio,
     )
     for variable in ("u", "v"):
-        problem.add_kernel("stress_divergence", variable=variable, displacements=["u", "v"])
+        problem.add_kernel("stress_divergence", variable=variable, displacement=["u", "v"])
     # Plane strain: no axial displacement (held between rigid walls).
     problem.add_boundary_condition("Dirichlet", ["bottom", "top"], variable="v", value=0.0)
     problem.add_boundary_condition(
         "pressure",
         "left",
         variable="u",
-        displacements=["u", "v"],
-        pressure=pressure,
+        displacement=["u", "v"],
+        value=pressure,
     )
     problem.add_boundary_condition(
         "pressure",
         "left",
         variable="v",
-        displacements=["u", "v"],
-        pressure=pressure,
+        displacement=["u", "v"],
+        value=pressure,
     )
     problem.solve()
 
     radii = numpy.linspace(inner, outer, 9)
     exact = [
-        pressurized_cylinder_exact(r, inner, outer, pressure, youngs_modulus, poissons_ratio)
+        pressurized_cylinder_exact(r, inner, outer, pressure, Young_modulus, Poisson_ratio)
         for r in radii
     ]
     computed = problem.sample("u", numpy.column_stack([radii, numpy.full_like(radii, 0.005)]))
@@ -345,9 +345,9 @@ def thermal_problem(formulation, restrained, method="dmcdm"):
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=1.0, y_min=0.0, y_max=1.0, num_x_elements=3, num_y_elements=3
     )
-    problem = dualmesh.Problem(mesh, method=method)
-    problem.add_variable("disp_x")
-    problem.add_variable("disp_y")
+    problem = dualmesh.engine.Problem(mesh, method=method)
+    problem.add_variable("displacement_x")
+    problem.add_variable("displacement_y")
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature")
     problem.add_boundary_condition(
@@ -358,40 +358,40 @@ def thermal_problem(formulation, restrained, method="dmcdm"):
     )
     problem.add_property(
         "thermal_expansion_eigenstrain",
-        eigenstrain_name="thermal_strain",
+        property_name="thermal_strain",
         temperature="temperature",
         linear_expansion_coefficient=expansion_coefficient,
         stress_free_temperature=0.0,
     )
     problem.add_property(
         "small_strain_stress",
-        displacements=["disp_x", "disp_y"],
-        youngs_modulus=steel_youngs_modulus,
-        poissons_ratio=steel_poissons_ratio,
+        displacement=["displacement_x", "displacement_y"],
+        Young_modulus=steel_youngs_modulus,
+        Poisson_ratio=steel_poissons_ratio,
         formulation=formulation,
         eigenstrain_names=["thermal_strain"],
     )
-    problem.add_kernel("stress_divergence", displacements=["disp_x", "disp_y"])
+    problem.add_kernel("stress_divergence", displacement=["displacement_x", "displacement_y"])
     if restrained:
         for boundary in mesh.sideset_names():
             problem.add_boundary_condition(
                 "Dirichlet",
                 boundary,
-                variable="disp_x",
+                variable="displacement_x",
                 value=0.0,
             )
             problem.add_boundary_condition(
                 "Dirichlet",
                 boundary,
-                variable="disp_y",
+                variable="displacement_y",
                 value=0.0,
             )
     else:
-        problem.add_boundary_condition("Dirichlet", "left", variable="disp_x", value=0.0)
+        problem.add_boundary_condition("Dirichlet", "left", variable="displacement_x", value=0.0)
         problem.add_boundary_condition(
             "Dirichlet",
             "bottom",
-            variable="disp_y",
+            variable="displacement_y",
             value=0.0,
         )
     problem.solve()
@@ -459,7 +459,7 @@ def test_free_thermal_expansion_in_plane_strain():
     points = problem.node_coordinates()
     right_edge = numpy.flatnonzero(numpy.isclose(points[:, 0], 1.0))
     expected_stretch = (1.0 + steel_poissons_ratio) * expansion_coefficient * temperature_rise
-    assert problem.values("disp_x")[right_edge] == pytest.approx(expected_stretch, rel=1e-9)
+    assert problem.values("displacement_x")[right_edge] == pytest.approx(expected_stretch, rel=1e-9)
 
 
 def test_free_thermal_expansion_in_plane_stress():
@@ -472,7 +472,7 @@ def test_free_thermal_expansion_in_plane_stress():
     points = problem.node_coordinates()
     right_edge = numpy.flatnonzero(numpy.isclose(points[:, 0], 1.0))
     expected = expansion_coefficient * temperature_rise
-    assert problem.values("disp_x")[right_edge] == pytest.approx(expected, rel=1e-9)
+    assert problem.values("displacement_x")[right_edge] == pytest.approx(expected, rel=1e-9)
 
 
 @pytest.mark.parametrize("method", ["fem", "dmcdm"])
@@ -494,17 +494,17 @@ def test_a_bar_heated_with_a_coefficient_linear_in_the_temperature_expands_by_th
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=2.0, y_min=0.0, y_max=0.2, num_x_elements=10, num_y_elements=2
     )
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     heat = problem.add_physics("heat_conduction", thermal_conductivity=50.0)
     heat.add_boundary_condition("temperature = T1", boundary=["left", "right"], T1=t1)
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="plane_stress",
-        youngs_modulus=steel_youngs_modulus,
-        poissons_ratio=steel_poissons_ratio,
+        Young_modulus=steel_youngs_modulus,
+        Poisson_ratio=steel_poissons_ratio,
     )
-    solid.add_boundary_condition("disp_x = 0", boundary="left")
-    solid.add_boundary_condition("disp_y = 0", boundary="bottom")
+    solid.add_boundary_condition("displacement_x = 0", boundary="left")
+    solid.add_boundary_condition("displacement_y = 0", boundary="bottom")
     problem.add_coupling(
         "thermal_expansion",
         linear_expansion_coefficient=f"{a!r} + {b!r}*temperature",
@@ -515,8 +515,12 @@ def test_a_bar_heated_with_a_coefficient_linear_in_the_temperature_expands_by_th
     tangent = a * (t1 - t0) + b * (t1**2 - t0**2) / 2
     assert abs(secant - tangent) > 0.1 * secant
     points = numpy.asarray(mesh.points())
-    assert problem.values("disp_x") == pytest.approx(secant * points[:, 0], rel=1e-9, abs=1e-15)
-    assert problem.values("disp_y") == pytest.approx(secant * points[:, 1], rel=1e-9, abs=1e-15)
+    assert problem.values("displacement_x") == pytest.approx(
+        secant * points[:, 0], rel=1e-9, abs=1e-15
+    )
+    assert problem.values("displacement_y") == pytest.approx(
+        secant * points[:, 1], rel=1e-9, abs=1e-15
+    )
     _, Jacobian = problem.linear_system()
     assert compare(Jacobian.toarray(), finite_difference_Jacobian(problem)) < 1e-6
 
@@ -536,8 +540,8 @@ def test_three_dimensional_thermal_stress_matches_plane_strain():
         num_y_elements=2,
         num_z_elements=2,
     )
-    problem = dualmesh.Problem(mesh)
-    for name in ("disp_x", "disp_y", "disp_z"):
+    problem = dualmesh.engine.Problem(mesh)
+    for name in ("displacement_x", "displacement_y", "displacement_z"):
         problem.add_variable(name)
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature")
@@ -549,22 +553,24 @@ def test_three_dimensional_thermal_stress_matches_plane_strain():
     )
     problem.add_property(
         "thermal_expansion_eigenstrain",
-        eigenstrain_name="thermal_strain",
+        property_name="thermal_strain",
         temperature="temperature",
         linear_expansion_coefficient=expansion_coefficient,
         stress_free_temperature=0.0,
     )
     problem.add_property(
         "small_strain_stress",
-        displacements=["disp_x", "disp_y", "disp_z"],
-        youngs_modulus=steel_youngs_modulus,
-        poissons_ratio=steel_poissons_ratio,
+        displacement=["displacement_x", "displacement_y", "displacement_z"],
+        Young_modulus=steel_youngs_modulus,
+        Poisson_ratio=steel_poissons_ratio,
         formulation="three_dimensional",
         eigenstrain_names=["thermal_strain"],
     )
-    for name in ("disp_x", "disp_y", "disp_z"):
+    for name in ("displacement_x", "displacement_y", "displacement_z"):
         problem.add_kernel(
-            "stress_divergence", variable=name, displacements=["disp_x", "disp_y", "disp_z"]
+            "stress_divergence",
+            variable=name,
+            displacement=["displacement_x", "displacement_y", "displacement_z"],
         )
         for boundary in mesh.sideset_names():
             problem.add_boundary_condition(
@@ -592,7 +598,7 @@ def _uniaxial_plane_stress(**solid_inputs):
     # A plate of 2 x 1 m under the traction T on its right edge, symmetric on the left and the
     # bottom: a uniform uniaxial stress.
     mesh = dualmesh.generate_rectangle_mesh(0.0, 2.0, 0.0, 1.0, num_elements=[4, 2])
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     solid = problem.add_physics("solid_mechanics", formulation="plane_stress", **solid_inputs)
     solid.add_boundary_condition("symmetry", boundary="left")
     solid.add_boundary_condition("symmetry", boundary="bottom")
@@ -603,7 +609,7 @@ def _uniaxial_plane_stress(**solid_inputs):
 
 def test_plane_stress_gives_the_out_of_plane_strain_and_the_volumetric_strain():
     Young, nu, traction = 2.0e11, 0.3, 5.0e7
-    problem = _uniaxial_plane_stress(youngs_modulus=Young, poissons_ratio=nu)
+    problem = _uniaxial_plane_stress(Young_modulus=Young, Poisson_ratio=nu)
     strain = problem.property_at_centroids("strain")
     axial = traction / Young
     assert numpy.allclose(strain[:, 0], axial, rtol=1e-10)
@@ -614,14 +620,14 @@ def test_plane_stress_gives_the_out_of_plane_strain_and_the_volumetric_strain():
     assert numpy.allclose(stress[:, 0], traction, rtol=1e-10)
     assert numpy.abs(stress[:, 1:]).max() < 1e-6 * traction
     # The von Mises stress is formed only when something reads it, as here after the solve.
-    assert numpy.allclose(problem.property_at_centroids("von_mises_stress"), traction, rtol=1e-10)
+    assert numpy.allclose(problem.property_at_centroids("von_Mises_stress"), traction, rtol=1e-10)
 
 
 def _stress_object(problem, **inputs):
     problem.add_variable("u")
     problem.add_variable("v")
-    problem.add_property("small_strain_stress", displacements=["u", "v"], **inputs)
-    problem.add_kernel("stress_divergence", displacements=["u", "v"])
+    problem.add_property("small_strain_stress", displacement=["u", "v"], **inputs)
+    problem.add_kernel("stress_divergence", displacement=["u", "v"])
 
 
 @pytest.mark.parametrize(
@@ -630,19 +636,19 @@ def _stress_object(problem, **inputs):
         ("cartesian", dict(formulation="plane_strain"), "Young's modulus is not given"),
         (
             "axisymmetric",
-            dict(formulation="plane_strain", youngs_modulus=1.0e9),
+            dict(formulation="plane_strain", Young_modulus=1.0e9),
             "Use the axisymmetric formulation",
         ),
         (
             "cartesian",
-            dict(formulation="axisymmetric", youngs_modulus=1.0e9),
+            dict(formulation="axisymmetric", Young_modulus=1.0e9),
             "needs coordinates = 'axisymmetric'",
         ),
     ],
 )
 def test_the_stress_object_refuses_by_name(coordinates, inputs, message):
     mesh = dualmesh.generate_rectangle_mesh(1.0, 2.0, 0.0, 1.0, num_elements=[2, 2])
-    problem = dualmesh.Problem(mesh, method="fem", coordinates=coordinates)
+    problem = dualmesh.engine.Problem(mesh, method="fem", coordinate_system=coordinates)
     with pytest.raises(ValueError, match=message):
         _stress_object(problem, **inputs)
         problem.initialize()
@@ -656,10 +662,10 @@ def test_a_condition_refuses_kernels_of_different_thicknesses():
         blocks=[1, 2],
     )
     mesh.add_bounding_box_sidesets()
-    problem = dualmesh.Problem(mesh, method="fem")
-    _stress_object(problem, formulation="plane_stress", youngs_modulus=1.0e9, poissons_ratio=0.3)
-    problem.add_kernel("stress_divergence", displacements=["u", "v"], thickness=0.5, block=["2"])
-    problem.add_boundary_condition("traction", "right", variable="u", traction=1.0e6)
+    problem = dualmesh.engine.Problem(mesh, method="fem")
+    _stress_object(problem, formulation="plane_stress", Young_modulus=1.0e9, Poisson_ratio=0.3)
+    problem.add_kernel("stress_divergence", displacement=["u", "v"], thickness=0.5, block=["2"])
+    problem.add_boundary_condition("traction", "right", variable="u", value=1.0e6)
     with pytest.raises(ValueError, match="have the thicknesses"):
         problem.initialize()
 
@@ -667,7 +673,7 @@ def test_a_condition_refuses_kernels_of_different_thicknesses():
 def test_symmetry_on_a_single_node_is_refused():
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, num_elements=[2, 2])
     mesh.add_nodeset("corner", [0])
-    problem = dualmesh.Problem(mesh, method="fem")
-    solid = problem.add_physics("solid_mechanics", formulation="plane_strain", youngs_modulus=1e9)
+    problem = dualmesh.engine.Problem(mesh, method="fem")
+    solid = problem.add_physics("solid_mechanics", formulation="plane_strain", Young_modulus=1e9)
     with pytest.raises(ValueError, match="determines its plane"):
         solid.add_boundary_condition("symmetry", boundary="corner")

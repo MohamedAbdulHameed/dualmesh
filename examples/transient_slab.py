@@ -31,7 +31,7 @@ def exact(x, t, terms=200):
 
 
 def slab(cells=40, time_step="0.1 s"):
-    quench = dualmesh.problem(mesh={"segment": {"length": "0.1 m", "cells": cells}})
+    quench = dualmesh.Problem({"mesh": {"segment": {"length": "0.1 m", "cells": cells}}})
     quench.physics("heat_conduction")
     quench.properties(
         thermal_conductivity="45 W/(m*K)",
@@ -41,7 +41,7 @@ def slab(cells=40, time_step="0.1 s"):
     quench.initial_conditions(temperature="573 K")
     quench.boundary_conditions("left", temperature="293 K")
     quench.boundary_conditions("right", temperature="293 K")
-    quench.time(end_time="40 s", initial_time_step=time_step, step_control={"by": "fixed"})
+    quench.time(end_time="40 s", time_step=time_step, step_control={"by": "fixed"})
     return quench
 
 

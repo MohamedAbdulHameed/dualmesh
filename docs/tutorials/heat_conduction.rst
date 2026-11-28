@@ -2,7 +2,7 @@ Heat conduction
 ===============
 
 In this tutorial, you solve two steady heat conduction problems with the
-input, :class:`dualmesh.problem`: a cooling fin in one dimension and a bus bar
+input, :class:`dualmesh.Problem`: a cooling fin in one dimension and a bus bar
 in two.  Both are examples of J. N. Reddy's book on the dual mesh control
 domain method (DMCDM) [Reddy2024]_, and you check each result against the
 values that the book publishes.
@@ -59,7 +59,7 @@ The script is ``examples/cooling_fin.py``.
 
    .. literalinclude:: ../../examples/cooling_fin.py
       :language: python
-      :start-at: cooling_fin = dualmesh.problem(
+      :start-at: cooling_fin = dualmesh.Problem(
       :end-before: cooling_fin.physics(
       :dedent: 4
 
@@ -116,8 +116,8 @@ The script is ``examples/bus_bar.py``.
 
    .. literalinclude:: ../../examples/bus_bar.py
       :language: python
-      :start-at: bar = dualmesh.problem(
-      :end-before: bar.postprocessor("heat_through_left"
+      :start-at: bar = dualmesh.Problem(
+      :end-before: bar.postprocessors("heat_through_left"
       :dedent: 4
 
    The rectangle has the boundaries ``left``, ``right``, ``bottom`` and
@@ -130,11 +130,11 @@ The script is ``examples/bus_bar.py``.
 
    .. literalinclude:: ../../examples/bus_bar.py
       :language: python
-      :start-at: bar.postprocessor("heat_through_left"
-      :end-at: bar.postprocessor("hottest"
+      :start-at: bar.postprocessors("heat_through_left"
+      :end-at: bar.postprocessors("hottest"
       :dedent: 4
 
-   A ``boundary_flux`` of ``heat_flux`` is the heat that leaves the body
+   A ``flow`` of ``heat_flux`` is the heat that leaves the body
    through the boundary.
 
 3. Write the temperature to files:
@@ -167,8 +167,8 @@ Save the input as a file
 ------------------------
 
 A problem built in Python writes its input as a YAML file with
-:meth:`~dualmesh.problem.to_YAML`, or a TOML file with
-:meth:`~dualmesh.problem.to_TOML`, and the command line solves the file.  The
+:meth:`~dualmesh.Problem.to_YAML`, or a TOML file with
+:meth:`~dualmesh.Problem.to_TOML`, and the command line solves the file.  The
 test ``test_the_same_slab_read_from_a_YAML_file_gives_the_same_temperatures``
 in ``tests/python/test_front_end.py`` checks that a problem read back from its
 YAML file gives the same temperatures:

@@ -150,6 +150,43 @@ CATEGORY_NOTES = {
 }
 
 
+# The physics that the input names by the same key in its section physics.
+INPUT_PHYSICS = ("heat_conduction", "solid_mechanics", "fluid_dynamics")
+
+# The sentence of every object page on the layer that the object belongs to.
+OBJECT_LAYER_NOTE = (
+    "This object belongs to the developer layer, :class:`dualmesh.engine.Problem`, which the "
+    "input of :doc:`/user_guide/input` lowers onto."
+)
+
+
+def _physics_layer_note(name: str, category: str) -> str:
+    """The paragraph of a physics or coupling page on how the input states it and which layer
+    the parameter tables describe."""
+    if name in INPUT_PHYSICS:
+        return (
+            f"In the input, this physics is the key ``{name}`` of the section ``physics``, with "
+            "the options of :ref:`input-physics`, and its material data are properties (see "
+            ":ref:`input-properties`). The tables below list the parameters of "
+            ":meth:`dualmesh.engine.Problem.add_physics`, the developer layer that the input "
+            "lowers onto."
+        )
+    if category == "coupling":
+        return (
+            "The input adds this coupling by itself when it holds the physics and the "
+            "properties that the coupling joins (see the couplings of :ref:`input-physics`). "
+            "The tables below list the parameters of "
+            ":meth:`dualmesh.engine.Problem.add_coupling`, the developer layer that the input "
+            "lowers onto."
+        )
+    return (
+        "This physics belongs to the developer layer, :class:`dualmesh.engine.Problem`, and the "
+        "input has no key for it. In the input, a balance law of your own is an entry of the "
+        "section ``models`` (see :ref:`input-models`). The tables below list the parameters of "
+        ":meth:`dualmesh.engine.Problem.add_physics`."
+    )
+
+
 def _escape_inline(text: str) -> str:
     """Escape the characters reStructuredText treats as inline markup.
 
@@ -240,6 +277,8 @@ def write_syntax_reference(source_dir: Path, have_library: bool) -> None:
                 "",
                 _wrap(CATEGORY_NOTES.get(category, "")),
                 "",
+                _wrap(OBJECT_LAYER_NOTE),
+                "",
             ]
             if required:
                 lines += ["Required parameters", "-------------------", ""]
@@ -294,6 +333,8 @@ def write_syntax_reference(source_dir: Path, have_library: bool) -> None:
             "",
             _wrap(_escape_inline(doc)),
             "",
+            _wrap(_physics_layer_note(name, cls.category)),
+            "",
         ]
         if required:
             lines += ["Required parameters", "-------------------", ""]
@@ -315,9 +356,12 @@ def write_syntax_reference(source_dir: Path, have_library: bool) -> None:
         "",
         _wrap(
             """
-Each term, boundary condition and property of a model is an object with a
-type name and a declared set of parameters.  You create an object by its type
-name and set its parameters by keyword arguments:
+You set up a problem with the input, :class:`dualmesh.Problem` or a case file
+(see :doc:`/user_guide/input`).  The input lowers onto the developer layer,
+:class:`dualmesh.engine.Problem`, whose physics, couplings, kernels, boundary
+conditions and property objects these pages describe.  Each of them has a type
+name and a declared set of parameters.  At the developer layer you create an
+object by its type name and set its parameters by keyword arguments:
 """
         ),
         "",
@@ -345,9 +389,12 @@ object and the parameter.
         _wrap(
             """
 A physics adds a set of equations named in physical terms, and a coupling
-joins two physics, as :doc:`/user_guide/problem_setup` describes.  The
-boundary conditions and the extra terms of a physics are the objects of the
-next section.
+joins two physics.  The input names the physics ``heat_conduction``,
+``solid_mechanics`` and ``fluid_dynamics`` in its section ``physics`` and adds
+the couplings by itself.  The page of each shows its input and lists the
+parameters of the developer layer (see :doc:`/user_guide/problem_setup`).  The
+terms and the conditions that a physics adds are the objects of the next
+section.
 """
         ),
         "",

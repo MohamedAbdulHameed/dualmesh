@@ -23,37 +23,18 @@ namespace
 {
 using Triplet = Eigen::Triplet<double>;
 
-/// Add atomically when @p atomic, which is what lets several threads assemble different elements
-/// into the same vector.
-void
-addTo(double & target, double value, bool atomic)
-{
-  if (atomic)
-  {
-#pragma omp atomic
-    target += value;
-  }
-  else
-    target += value;
-}
-
 /// Add @p value to entry @p row of the residual, its magnitude to the reference residual when
 /// there is one (AssemblyOptions::reference), and @p size, the size of the terms it is computed
 /// from, to the term sizes when they are asked for (AssemblyOptions::term_size).
 void
-addToResidual(Vector & R,
-              Vector * reference,
-              Vector * term_size,
-              Index row,
-              double value,
-              double size,
-              bool atomic)
+addToResidual(
+    Vector & R, Vector * reference, Vector * term_size, Index row, double value, double size)
 {
-  addTo(R[row], value, atomic);
+  R[row] += value;
   if (reference)
-    addTo((*reference)[row], std::abs(value), atomic);
+    (*reference)[row] += std::abs(value);
   if (term_size)
-    addTo((*term_size)[row], size, atomic);
+    (*term_size)[row] += size;
 }
 
 /// Scatter an element-local AD residual into the global residual/Jacobian.
@@ -67,8 +48,7 @@ scatter(const std::vector<ADReal> & Rloc,
         Vector * reference,
         Vector * term_size,
         const std::vector<double> * sizes,
-        std::vector<Triplet> * trip,
-        bool atomic)
+        std::vector<Triplet> * trip)
 {
   const int ld = static_cast<int>(dofs.size());
   for (int i = 0; i < ld; ++i)
@@ -81,8 +61,7 @@ scatter(const std::vector<ADReal> & Rloc,
                   term_size,
                   dofs[i],
                   value,
-                  sizes ? (*sizes)[static_cast<std::size_t>(i)] : std::abs(value),
-                  atomic);
+                  sizes ? (*sizes)[static_cast<std::size_t>(i)] : std::abs(value));
     if (trip)
     {
       const int n = std::min(Rloc[i].size(), ld);
@@ -175,13 +154,29 @@ Problem::assemble(const Vector & U, const AssemblyOptions & opts, Vector & R, Sp
     opts.term_size->setZero(ndof);
   const int nthreads = effectiveThreads();
   std::vector<ThreadScratch> scratch = assemblyScratch(opts, nthreads, want_jac);
+  // Several threads add the residuals of their elements to vectors of their own, which are added
+  // here in the order of the scratch spaces.  Each space holds a fixed part of the elements
+  // (assembleElements), so every entry is summed in the same order in every assembly with the
+  // same number of threads, and the same state gives the same residual to the last bit, as a
+  // serial assembly does.  Atomic updates of one shared vector would sum in the order in which
+  // the threads arrive.  The residual would then change by round-off between two assemblies of
+  // the same state, and so would an equation that a change of the state leaves as it is, as the
+  // mass balance of a Taylor-Hood flow under a shift of its pressure, which
+  // FluidSystem::settlePressureLevels expects to stay exactly.
+  // The vectors of the parts live for this assembly only, so that they hold no memory during the
+  // linear solve.
+  std::vector<PartVectors> parts(nthreads > 1 ? scratch.size() : 0);
+  for (std::size_t part = 0; part < parts.size(); ++part)
+    scratch[part].own = &parts[part];
   // The kernels of the assembly in groups of one rule: the problem's, or those of the options.
   const std::vector<Group> chosen =
       opts.kernels ? kernelGroups(*opts.kernels) : std::vector<Group>{};
   const std::vector<Group> & groups = opts.kernels ? chosen : _groups;
-  const AssemblyPass pass{U, opts, R, want_jac, nthreads > 1};
+  const AssemblyPass pass{U, opts, R, want_jac};
 
   assembleElements(pass, groups, scratch);
+  if (nthreads > 1)
+    addParts(scratch, R, opts);
   // The boundary terms are a small fraction of the work and are assembled serially, in the first
   // thread's scratch space.
   assembleConditions(pass, scratch[0]);
@@ -191,6 +186,32 @@ Problem::assemble(const Vector & U, const AssemblyOptions & opts, Vector & R, Sp
     assembleNodalLoads(pass);
   if (want_jac)
     mergeJacobian(scratch, *J);
+}
+
+void
+Problem::addParts(const std::vector<ThreadScratch> & scratch,
+                  Vector & R,
+                  const AssemblyOptions & opts) const
+{
+  // The rows are split among the threads, and each row adds the parts in their order, so the sum
+  // is the same to the last bit whatever thread adds which rows.
+  const int parts = static_cast<int>(scratch.size());
+  const Index rows = R.size();
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 1) num_threads(parts)
+#endif
+  for (int block = 0; block < parts; ++block)
+  {
+    const Index first = rows * block / parts, count = rows * (block + 1) / parts - first;
+    for (const ThreadScratch & s : scratch)
+    {
+      R.segment(first, count) += s.own->residual.segment(first, count);
+      if (opts.reference)
+        opts.reference->segment(first, count) += s.own->reference.segment(first, count);
+      if (opts.term_size)
+        opts.term_size->segment(first, count) += s.own->term_size.segment(first, count);
+    }
+  }
 }
 
 void
@@ -301,39 +322,42 @@ Problem::assembleElements(const AssemblyPass & pass,
                           std::vector<ThreadScratch> & scratch) const
 {
   // The element loop is the expensive part and it is embarrassingly parallel:
-  // every thread keeps its own scratch space and its own list of matrix
-  // entries, and the only shared write is the atomic update of the residual.
+  // every scratch space holds its own residual and its own list of matrix entries
+  // (ThreadScratch::residual), so the threads share no write.  The elements are
+  // split into one contiguous part per scratch space, and one thread assembles a
+  // part into its space.  Which elements a space holds then depends on the number
+  // of spaces alone, not on the threads that the runtime provides, so every entry
+  // is summed in the same order in every assembly (Problem::assemble).
   // Threading is disabled automatically when any object is defined in Python,
   // because calling back into the interpreter needs the global interpreter
   // lock (see Problem::initialize).
-  // The first error of a thread, rethrown as it is, so that its type (InputError) is kept.
-  std::exception_ptr thread_error;
+  // The first error of each part, of which the first part's is rethrown as it is, so that its
+  // type (InputError) is kept.
+  const int parts = static_cast<int>(scratch.size());
+  const Index elements = numIntegratedElements();
+  std::vector<std::exception_ptr> errors(scratch.size());
 #ifdef _OPENMP
-  const int nthreads = static_cast<int>(scratch.size());
-#pragma omp parallel num_threads(nthreads) if (nthreads > 1)
+#pragma omp parallel for schedule(static, 1) num_threads(parts) if (parts > 1)
+#endif
+  for (int part = 0; part < parts; ++part)
   {
-    ThreadScratch & s = scratch[omp_get_thread_num()];
-#pragma omp for schedule(static)
-    for (Index e = 0; e < numIntegratedElements(); ++e)
+    const Index first = elements * part / parts, last = elements * (part + 1) / parts;
+    ThreadScratch & s = scratch[static_cast<std::size_t>(part)];
+    try
     {
-      try
-      {
+      // Each part zeroes its own vectors, on the thread that then fills them.
+      s.setTargets(pass.R, pass.opts);
+      for (Index e = first; e < last; ++e)
         assembleElement(s, e, pass, groups);
-      }
-      catch (...)
-      {
-#pragma omp critical(dualmesh_thread_error)
-        if (!thread_error)
-          thread_error = std::current_exception();
-      }
+    }
+    catch (...)
+    {
+      errors[static_cast<std::size_t>(part)] = std::current_exception();
     }
   }
-#else
-  for (Index e = 0; e < numIntegratedElements(); ++e)
-    assembleElement(scratch[0], e, pass, groups);
-#endif
-  if (thread_error)
-    std::rethrow_exception(thread_error);
+  for (const std::exception_ptr & error : errors)
+    if (error)
+      std::rethrow_exception(error);
 }
 
 void
@@ -391,12 +415,11 @@ Problem::assembleElement(ThreadScratch & s,
     scatter(s.Rloc,
             s.dofs,
             s.touched,
-            pass.R,
-            opts.reference,
-            opts.term_size,
+            *s.residual,
+            s.reference,
+            s.term_size,
             opts.term_size ? &s.sizes : nullptr,
-            pass.want_jac ? &s.triplets : nullptr,
-            pass.atomic);
+            pass.want_jac ? &s.triplets : nullptr);
 }
 
 void
@@ -652,8 +675,7 @@ Problem::sideGradientFaceFlux(ThreadScratch & s,
        {std::tuple<Index, const ADReal *, double>{s.dofs[ip.owner * nv + v], &ro, ro_size},
         std::tuple<Index, const ADReal *, double>{s.dofs[ip.neighbor * nv + v], &rn, rn_size}})
   {
-    addToResidual(
-        pass.R, pass.opts.reference, pass.opts.term_size, row, r->value(), size, pass.atomic);
+    addToResidual(*s.residual, s.reference, s.term_size, row, r->value(), size);
     if (pass.want_jac)
     {
       const double * dr = r->derivatives();
@@ -730,15 +752,7 @@ Problem::assembleConditions(const AssemblyPass & pass, ThreadScratch & s)
       const int ld = gatherLocal(s, el, pass.U, opts);
       conditionResidual(
           *bc, static_cast<unsigned>(index), side, wfac, opts, pass.want_jac ? ld : 0, s);
-      scatter(s.Rloc,
-              s.dofs,
-              s.touched,
-              pass.R,
-              opts.reference,
-              opts.term_size,
-              nullptr,
-              triplets,
-              false);
+      scatter(s.Rloc, s.dofs, s.touched, pass.R, opts.reference, opts.term_size, nullptr, triplets);
     }
   }
 }
@@ -828,8 +842,7 @@ Problem::advectiveBoundaryFlux(const AdvectiveKernel & kernel,
           opts.reference,
           opts.term_size,
           nullptr,
-          pass.want_jac ? &s.triplets : nullptr,
-          false);
+          pass.want_jac ? &s.triplets : nullptr);
 }
 
 void
@@ -844,13 +857,8 @@ Problem::assembleNodalLoads(const AssemblyPass & pass) const
       if (!_owned_node.empty() && !_owned_node[n])
         continue;
       const double value = -wfac * load->computeValue(_mesh->node(n), _time);
-      addToResidual(pass.R,
-                    pass.opts.reference,
-                    pass.opts.term_size,
-                    dof(n, v),
-                    value,
-                    std::abs(value),
-                    false);
+      addToResidual(
+          pass.R, pass.opts.reference, pass.opts.term_size, dof(n, v), value, std::abs(value));
     }
   }
 }
@@ -1164,8 +1172,7 @@ Problem::assembleInterface(const InterfaceBC & bc,
       // at the paired point.
       addFlux(flux, -1.0, sn, 0, cp, ip.owner >= 0, ip.owner, geo.N);
       addFlux(flux, 1.0, ssn, np, cs, dual, pair.owner, sgeo.N);
-      scatter(
-          s.Rloc, s.dofs, s.touched, R, opts.reference, opts.term_size, nullptr, triplets, false);
+      scatter(s.Rloc, s.dofs, s.touched, R, opts.reference, opts.term_size, nullptr, triplets);
     }
   }
 }
@@ -1655,6 +1662,51 @@ Problem::nodeWeights(int v) const
       const Index node = polygon ? polygon->nodes[static_cast<std::size_t>(ip.owner)]
                                  : el.nodes[static_cast<std::size_t>(ip.owner)];
       weight[node] += pointMeasure(ip, coordFactor(mp.x));
+    }
+  }
+  return weight;
+}
+
+Vector
+Problem::testWeights(int v) const
+{
+  if (!_mixed_order || isDual())
+    return nodeWeights(v);
+  const auto & blocks = _vars[static_cast<std::size_t>(v)].blocks;
+  Vector weight = Vector::Zero(_mesh->numNodes());
+  std::vector<IntegrationPoint> points;
+  MappedPoint mp;
+  for (Index e = 0; e < numIntegratedElements(); ++e)
+  {
+    const Element & el = _mesh->element(e);
+    if (!blocks.empty() && !blocks.count(el.block))
+      continue;
+    if (!usesCornerShape(el, v))
+    {
+      // An element of the full order: the nodal rule of nodeWeights, on this element.
+      QuadratureSpec nodal;
+      nodal.kind = QuadratureSpec::Kind::Nodal;
+      buildElementPoints(
+          *_mesh, e, false, PointSet::Volume, nodal, points, nullptr, nullptr, _coord);
+      for (const auto & ip : points)
+      {
+        mapPoint(*_mesh, el, ip.xi, mp);
+        weight[el.nodes[static_cast<std::size_t>(ip.owner)]] += pointMeasure(ip, coordFactor(mp.x));
+      }
+      continue;
+    }
+    // The corner shapes are linear, and the geometry quadratic: a Gauss rule of the order of the
+    // element and two more integrates them with the measure exactly enough.
+    QuadratureSpec rule;
+    rule.points = 4;
+    buildElementPoints(*_mesh, e, false, PointSet::Volume, rule, points, nullptr, nullptr, _coord);
+    for (const auto & ip : points)
+    {
+      mapPoint(*_mesh, el, ip.xi, mp);
+      mapCornerShape(el, mp);
+      const double measure = pointMeasure(ip, coordFactor(mp.x));
+      for (int a = 0; a < mp.num_corners; ++a)
+        weight[el.nodes[static_cast<std::size_t>(a)]] += mp.corner_shape[a] * measure;
     }
   }
   return weight;

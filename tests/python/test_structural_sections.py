@@ -25,17 +25,19 @@ def test_a_modulus_that_depends_on_the_temperature_has_an_exact_Jacobian():
     from test_Jacobian import compare, finite_difference_Jacobian
 
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=6)
-    problem = dualmesh.Problem(mesh, method="fem")
-    heat = problem.add_physics("heat_conduction", thermal_conductivity=50.0, heat_source=1.0e4)
+    problem = dualmesh.engine.Problem(mesh, method="fem")
+    heat = problem.add_physics(
+        "heat_conduction", thermal_conductivity=50.0, volumetric_heat_source=1.0e4
+    )
     heat.add_boundary_condition("temperature = 293", boundary=["left", "right"])
     beam = problem.add_physics(
         "solid_mechanics",
         formulation="beam",
         theory="Timoshenko",
-        youngs_modulus="2.0e11*(1 - 4.0e-4*(temperature - 293))",
-        poissons_ratio=nu,
+        Young_modulus="2.0e11*(1 - 4.0e-4*(temperature - 293))",
+        Poisson_ratio=nu,
         cross_section={"width": 0.1, "height": 0.2},
-        transverse_load=-1.0e5,
+        line_load=-1.0e5,
     )
     beam.add_boundary_condition("fixed", boundary="left")
     problem.solve(report="none")
@@ -50,7 +52,7 @@ alpha, t0, t1 = 1.2e-5, 293.0, 393.0
 
 
 def _heated(mesh, coordinates="cartesian", boundary=("left", "right")):
-    problem = dualmesh.Problem(mesh, method="fem", coordinates=coordinates)
+    problem = dualmesh.engine.Problem(mesh, method="fem", coordinate_system=coordinates)
     heat = problem.add_physics("heat_conduction", thermal_conductivity=50.0)
     heat.add_boundary_condition("temperature = T1", boundary=list(boundary), T1=t1)
     return problem
@@ -67,27 +69,58 @@ def _expand(problem, solid):
     problem.solve(report="none")
 
 
+def heated_input(mesh, boundaries=("left", "right")):
+    """The input on `mesh`, heated to t1 on `boundaries`."""
+    body = dualmesh.Problem({"mesh": mesh})
+    body.physics("heat_conduction")
+    body.properties(thermal_conductivity="50 W/(m*K)")
+    for side in boundaries:
+        body.boundary_conditions(side, temperature=f"{t1} K")
+    return body
+
+
+def expanded(body, coefficient=f"{alpha} 1/K"):
+    """The thermal expansion of the solid of `body` from t0, solved."""
+    body.properties(linear_expansion_coefficient=coefficient, stress_free_temperature=f"{t0} K")
+    return body.solve(report="none")
+
+
+def segment(length, cells):
+    return {"segment": {"length": f"{length} m", "cells": cells}}
+
+
+def beam_physics(body, theory, form, width, height, **options):
+    """The beam of the theory and the unknowns `form` on a rectangle of width by height."""
+    if form is not None:
+        options["beam_formulation"] = form
+    body.physics(
+        "solid_mechanics",
+        formulation="beam",
+        theory=theory,
+        cross_section={"width": f"{width} m", "height": f"{height} m"},
+        **options,
+    )
+
+
+def linear(bottom, top, height, unit):
+    """The formula of a quantity in `unit` linear in s = 1/2 + z/h, from bottom to top."""
+    return f"[{bottom!r} {unit}] + [{top - bottom!r} {unit}]*(0.5 + z/[{height!r} m])"
+
+
 @pytest.mark.parametrize(
     "theory, form",
     [("Euler-Bernoulli", None), ("Timoshenko", None), ("Timoshenko", "displacement")],
 )
 def test_a_heated_cantilever_expands_freely(theory, form):
     # A homogeneous cantilever heated uniformly by 100 K: u(L) = alpha dT L, and no bending.
-    problem = _heated(dualmesh.generate_line_mesh(start=0.0, end=2.0, num_elements=8))
-    beam = problem.add_physics(
-        "solid_mechanics",
-        formulation="beam",
-        theory=theory,
-        beam_formulation=form,
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        cross_section={"width": 0.1, "height": 0.2},
-    )
-    beam.add_boundary_condition("fixed", boundary="left")
-    _expand(problem, beam)
-    tip = problem.sample("disp_x", [[2.0, 0.0, 0.0]])[0]
-    assert tip == pytest.approx(alpha * (t1 - t0) * 2.0, rel=1e-10)
-    assert numpy.abs(problem.values("disp_z")).max() < 1e-12
+    beam = heated_input(segment(2.0, 8))
+    beam_physics(beam, theory, form, 0.1, 0.2)
+    beam.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu)
+    beam.boundary_conditions("left", fixed=True)
+    beam.postprocessors("tip", value="displacement_x", point=["2 m"])
+    solution = expanded(beam)
+    assert solution.postprocessor("tip")[-1] == pytest.approx(alpha * (t1 - t0) * 2.0, rel=1e-10)
+    assert numpy.abs(solution.field("displacement")[:, 1]).max() < 1e-12
 
 
 @pytest.mark.parametrize(
@@ -122,27 +155,13 @@ def test_a_heated_graded_cantilever_bends_as_its_section_requires(theory, form):
     top, bottom = 3.8e11, 7.0e10
     top_alpha, bottom_alpha = 7.0e-6, 2.3e-5
     width, height, length = 0.1, 0.2, 2.0
-    problem = _heated(dualmesh.generate_line_mesh(start=0.0, end=length, num_elements=32))
-    beam = problem.add_physics(
-        "solid_mechanics",
-        formulation="beam",
-        theory=theory,
-        beam_formulation=form,
-        youngs_modulus=f"{bottom!r} + {top - bottom!r}*(0.5 + z/{height!r})",
-        poissons_ratio=nu,
-        cross_section={"width": width, "height": height},
-    )
-    beam.add_boundary_condition("fixed", boundary="left")
-    problem.add_coupling(
-        "thermal_expansion",
-        heat_conduction=None,
-        solid_mechanics=beam,
-        linear_expansion_coefficient=(
-            f"{bottom_alpha!r} + {top_alpha - bottom_alpha!r}*(0.5 + z/{height!r})"
-        ),
-        stress_free_temperature=t0,
-    )
-    problem.solve(report="none")
+    beam = heated_input(segment(length, 32))
+    beam_physics(beam, theory, form, width, height)
+    beam.properties(Young_modulus=linear(bottom, top, height, "Pa"), Poisson_ratio=nu)
+    beam.boundary_conditions("left", fixed=True)
+    for name, component in (("u_tip", "displacement_x"), ("w_tip", "displacement_z")):
+        beam.postprocessors(name, value=component, point=[f"{length} m"])
+    solution = expanded(beam, linear(bottom_alpha, top_alpha, height, "1/K"))
     modulus, expansion = top - bottom, top_alpha - bottom_alpha
     a = width * height * (bottom + modulus / 2)
     b = width * height**2 * modulus / 12
@@ -164,16 +183,16 @@ def test_a_heated_graded_cantilever_bends_as_its_section_requires(theory, form):
     curvature = heating * (a * moment - b * force) / (a * d - b**2)
     # The bending is of the order of the stretching, so the second check is not one of zero.
     assert abs(curvature) * height > 0.1 * abs(strain)
-    u_tip = problem.sample("disp_x", [[length, 0.0, 0.0]])[0]
-    w_tip = problem.sample("disp_z", [[length, 0.0, 0.0]])[0]
-    assert u_tip == pytest.approx(strain * length, rel=1e-6)
-    assert w_tip == pytest.approx(-curvature * length**2 / 2, rel=1e-3)
+    assert solution.postprocessor("u_tip")[-1] == pytest.approx(strain * length, rel=1e-6)
+    assert solution.postprocessor("w_tip")[-1] == pytest.approx(
+        -curvature * length**2 / 2, rel=1e-3
+    )
 
 
 def test_an_unevenly_heated_beam_expands_by_its_secant_strain():
     r"""A free cantilever of length $L$, its temperature linear from $T_l$ at the clamped end to
-    $T_r$ at the free end, with the secant expansion coefficient $\alpha(T) = a + b T$, an
-    expression of the temperature, as in the continuum.  The free beam carries no axial force,
+    $T_r$ at the free end, with the secant expansion coefficient $\alpha(T) = a + b T$, a
+    formula of the temperature, as in the continuum.  The free beam carries no axial force,
     so $u' = \alpha(T) (T - T_0)$, and with $\mathrm{d}x = L\,\mathrm{d}T / (T_r - T_l)$
 
     $$ u(L) = \frac{L}{T_r - T_l} \int_{T_l}^{T_r} (a + b T) (T - T_0)\,\mathrm{d}T
@@ -183,66 +202,48 @@ def test_an_unevenly_heated_beam_expands_by_its_secant_strain():
     The strain is quadratic in $x$, which the two-point Gauss rule integrates exactly, so the
     nodal displacement is exact."""
     a, b, t_left, t_right, length = 1.0e-5, 2.0e-8, 293.0, 793.0, 2.0
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=length, num_elements=8)
-    problem = dualmesh.Problem(mesh, method="fem")
-    heat = problem.add_physics("heat_conduction", thermal_conductivity=50.0)
-    heat.add_boundary_condition("temperature = T", boundary="left", T=t_left)
-    heat.add_boundary_condition("temperature = T", boundary="right", T=t_right)
-    beam = problem.add_physics(
-        "solid_mechanics",
-        formulation="beam",
-        youngs_modulus=E,
-        cross_section={"width": 0.1, "height": 0.2},
+    beam = dualmesh.Problem({"mesh": segment(length, 8)})
+    beam.physics("heat_conduction")
+    beam.physics(
+        "solid_mechanics", formulation="beam", cross_section={"width": "0.1 m", "height": "0.2 m"}
     )
-    beam.add_boundary_condition("fixed", boundary="left")
-    problem.add_coupling(
-        "thermal_expansion",
-        linear_expansion_coefficient=f"{a!r} + {b!r}*temperature",
-        stress_free_temperature=t0,
-    )
-    problem.solve(report="none")
+    beam.properties(thermal_conductivity="50 W/(m*K)", Young_modulus=f"{E} Pa", Poisson_ratio=0.3)
+    beam.boundary_conditions("left", temperature=f"{t_left} K", fixed=True)
+    beam.boundary_conditions("right", temperature=f"{t_right} K")
+    beam.postprocessors("tip", value="displacement_x", point=[f"{length} m"])
+    solution = expanded(beam, f"[{a!r} 1/K] + [{b!r} 1/K^2]*temperature")
 
     def primitive(T):
         return a * (T**2 / 2 - t0 * T) + b * (T**3 / 3 - t0 * T**2 / 2)
 
     expected = length / (t_right - t_left) * (primitive(t_right) - primitive(t_left))
-    tip = problem.sample("disp_x", [[length, 0.0, 0.0]])[0]
-    assert tip == pytest.approx(expected, rel=1e-10)
-    assert numpy.abs(problem.values("disp_z")).max() < 1e-12
+    assert solution.postprocessor("tip")[-1] == pytest.approx(expected, rel=1e-10)
+    assert numpy.abs(solution.field("displacement")[:, 1]).max() < 1e-12
 
 
 def test_a_heated_plate_expands_freely():
-    mesh = dualmesh.generate_rectangle_mesh(
-        x_min=0.0, x_max=1.0, y_min=0.0, y_max=1.0, num_x_elements=6, num_y_elements=6
-    )
     walls = ("left", "right", "bottom", "top")
-    problem = _heated(mesh, boundary=walls)
-    plate = problem.add_physics(
-        "solid_mechanics", formulation="plate", youngs_modulus=E, poissons_ratio=nu, thickness=H
-    )
-    plate.add_boundary_condition("disp_x = 0", boundary="left")
-    plate.add_boundary_condition("disp_y = 0", boundary="bottom")
-    plate.add_boundary_condition("disp_z = 0", boundary=list(walls))
-    _expand(problem, plate)
-    corner = problem.sample("disp_x", [[1.0, 1.0, 0.0]])[0]
-    assert corner == pytest.approx(alpha * (t1 - t0), rel=1e-10)
-    assert numpy.abs(problem.values("disp_z")).max() < 1e-12
+    plate = heated_input({"rectangle": {"size": ["1 m", "1 m"], "cells": [6, 6]}}, walls)
+    plate.physics("solid_mechanics", formulation="plate", thickness=f"{H} m")
+    plate.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu)
+    for side in walls:
+        plate.boundary_conditions(side, displacement_z="0 m")
+    plate.boundary_conditions("left", displacement_x="0 m")
+    plate.boundary_conditions("bottom", displacement_y="0 m")
+    plate.postprocessors("corner", value="displacement_x", point=["1 m", "1 m"])
+    solution = expanded(plate)
+    assert solution.postprocessor("corner")[-1] == pytest.approx(alpha * (t1 - t0), rel=1e-10)
+    assert numpy.abs(solution.field("displacement")[:, 2]).max() < 1e-12
 
 
 def test_a_heated_circular_plate_expands_freely():
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=0.5, num_elements=8)
-    problem = _heated(mesh, coordinates="axisymmetric")
-    plate = problem.add_physics(
-        "solid_mechanics",
-        formulation="circular_plate",
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        thickness=H,
-    )
-    plate.add_boundary_condition("disp_r = 0", boundary="left")
-    plate.add_boundary_condition("disp_z = 0", boundary="right")
-    _expand(problem, plate)
-    edge = problem.sample("disp_r", [[0.5, 0.0, 0.0]])[0]
+    plate = heated_input({**segment(0.5, 8), "coordinate_system": "axisymmetric"})
+    plate.physics("solid_mechanics", formulation="circular_plate", thickness=f"{H} m")
+    plate.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu)
+    plate.boundary_conditions("left", displacement_r="0 m")
+    plate.boundary_conditions("right", displacement_z="0 m")
+    plate.postprocessors("edge", value="displacement_r", point=["0.5 m"])
+    edge = expanded(plate).postprocessor("edge")[-1]
     assert edge == pytest.approx(alpha * (t1 - t0) * 0.5, rel=1e-10)
 
 
@@ -257,11 +258,13 @@ def test_a_restrained_heated_bar_carries_the_thermal_stress():
         formulation="beam",
         theory="Timoshenko",
         beam_formulation="displacement",
-        youngs_modulus=E,
-        poissons_ratio=nu,
+        Young_modulus=E,
+        Poisson_ratio=nu,
         cross_section={"width": 0.1, "height": 0.2},
     )
-    beam.add_boundary_condition(["disp_x = 0", "disp_z = 0"], boundary=["left", "right"])
+    beam.add_boundary_condition(
+        ["displacement_x = 0", "displacement_z = 0"], boundary=["left", "right"]
+    )
     _expand(problem, beam)
     for z in ("top", "mid", "bottom"):
         assert beam.stress(z=z)[:, 0] == pytest.approx(-E * alpha * (t1 - t0), rel=1e-9)
@@ -276,9 +279,11 @@ def test_a_restrained_heated_plate_carries_the_thermal_stress():
     walls = ["left", "right", "bottom", "top"]
     problem = _heated(mesh, boundary=walls)
     plate = problem.add_physics(
-        "solid_mechanics", formulation="plate", youngs_modulus=E, poissons_ratio=nu, thickness=H
+        "solid_mechanics", formulation="plate", Young_modulus=E, Poisson_ratio=nu, thickness=H
     )
-    plate.add_boundary_condition(["disp_x = 0", "disp_y = 0", "disp_z = 0"], boundary=walls)
+    plate.add_boundary_condition(
+        ["displacement_x = 0", "displacement_y = 0", "displacement_z = 0"], boundary=walls
+    )
     _expand(problem, plate)
     stress = plate.stress(z="top")
     expected = -E * alpha * (t1 - t0) / (1 - nu)
@@ -292,18 +297,19 @@ def test_the_bending_stress_of_a_simply_supported_beam():
     # since the section's moment is M = integral of sigma z dA.
     length, q, width, height = 2.0, 1.0e4, 0.1, 0.2
     mesh = dualmesh.generate_line_mesh(start=0.0, end=length, num_elements=64)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     beam = problem.add_physics(
         "solid_mechanics",
         formulation="beam",
         theory="Euler-Bernoulli",
-        youngs_modulus=E,
-        poissons_ratio=nu,
+        Young_modulus=E,
+        Poisson_ratio=nu,
         cross_section={"width": width, "height": height},
-        transverse_load=q,
+        line_load=q,
     )
     beam.add_boundary_condition(
-        ["disp_x = 0", "disp_z = 0", "bending_moment = 0"], boundary=["left", "right"]
+        ["displacement_x = 0", "displacement_z = 0", "bending_moment = 0"],
+        boundary=["left", "right"],
     )
     problem.solve(report="none")
     x = numpy.array([mesh.element_centroid(e)[0] for e in range(mesh.num_elements)])
@@ -325,21 +331,31 @@ beam_length, beam_load, beam_width, beam_height = 2.0, 1.0e4, 0.1, 0.2
 
 def _loaded_beam(theory, form, conditions):
     mesh = dualmesh.generate_line_mesh(start=0.0, end=beam_length, num_elements=64)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     beam = problem.add_physics(
         "solid_mechanics",
         formulation="beam",
         theory=theory,
         beam_formulation=form,
-        youngs_modulus=E,
-        poissons_ratio=nu,
+        Young_modulus=E,
+        Poisson_ratio=nu,
         cross_section={"width": beam_width, "height": beam_height},
-        transverse_load=beam_load,
+        line_load=beam_load,
     )
     for condition, boundary in conditions:
         beam.add_boundary_condition(condition, boundary=boundary)
     problem.solve(report="none")
     return problem
+
+
+def loaded_beam(theory, form, length=beam_length, cells=64):
+    """The beam of the input on `cells` cells, a rectangle of beam_width by beam_height under the
+    line load beam_load."""
+    beam = dualmesh.Problem({"mesh": segment(length, cells)})
+    beam_physics(beam, theory, form, beam_width, beam_height)
+    beam.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu)
+    beam.loads(line_load=f"{beam_load} N/m")
+    return beam
 
 
 def _flexibilities(theory):
@@ -356,22 +372,24 @@ def _flexibilities(theory):
 @pytest.mark.parametrize("theory, form", beam_forms)
 def test_a_cantilever_with_only_its_clamped_end_given_has_a_free_tip(theory, form):
     # w(L) = q L^4 / (8 EI) + q L^2 / (2 k G A): the tip carries no moment and no shear.
-    problem = _loaded_beam(theory, form, [("fixed", "left")])
+    beam = loaded_beam(theory, form)
+    beam.boundary_conditions("left", fixed=True)
+    beam.postprocessors("tip", value="displacement_z", point=[f"{beam_length} m"])
     bending, shear = _flexibilities(theory)
     exact = beam_load * beam_length**4 / 8 * bending + beam_load * beam_length**2 / 2 * shear
-    tip = problem.sample("disp_z", [[beam_length, 0.0, 0.0]])[0]
-    assert tip == pytest.approx(exact, rel=1e-3)
+    assert beam.solve(report="none").postprocessor("tip")[-1] == pytest.approx(exact, rel=1e-3)
 
 
 @pytest.mark.parametrize("theory, form", beam_forms)
 def test_a_simply_supported_beam_needs_only_its_supports(theory, form):
     # w(L/2) = 5 q L^4 / (384 EI) + q L^2 / (8 k G A), with no moment given at the supports.
-    conditions = [("disp_z = 0", ["left", "right"]), ("disp_x = 0", "left")]
-    problem = _loaded_beam(theory, form, conditions)
+    beam = loaded_beam(theory, form)
+    beam.boundary_conditions("left", displacement_x="0 m", displacement_z="0 m")
+    beam.boundary_conditions("right", displacement_z="0 m")
+    beam.postprocessors("middle", value="displacement_z", point=[f"{beam_length / 2} m"])
     bending, shear = _flexibilities(theory)
     exact = 5 * beam_load * beam_length**4 / 384 * bending + beam_load * beam_length**2 / 8 * shear
-    middle = problem.sample("disp_z", [[beam_length / 2, 0.0, 0.0]])[0]
-    assert middle == pytest.approx(exact, rel=1e-3)
+    assert beam.solve(report="none").postprocessor("middle")[-1] == pytest.approx(exact, rel=1e-3)
 
 
 @pytest.mark.parametrize(
@@ -381,84 +399,67 @@ def test_a_classical_circular_plate_needs_only_its_edge_support(support, factor)
     # The centre deflection under a uniform load q: w(0) = factor q a^4 / (64 D), with
     # factor (5 + nu)/(1 + nu) for a simply supported edge and 1 for a clamped one.
     radius, load = 0.5, 1.0e3
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=radius, num_elements=64)
-    problem = dualmesh.Problem(mesh, method="fem", coordinates="axisymmetric")
-    plate = problem.add_physics(
-        "solid_mechanics",
-        formulation="circular_plate",
-        theory="classical",
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        thickness=H,
-        transverse_load=load,
+    plate = dualmesh.Problem({"mesh": {**segment(radius, 64), "coordinate_system": "axisymmetric"}})
+    plate.physics(
+        "solid_mechanics", formulation="circular_plate", theory="classical", thickness=f"{H} m"
     )
-    plate.add_boundary_condition("disp_r = 0", boundary="left")
+    plate.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu)
+    plate.loads(surface_load=f"{load} N/m^2")
+    plate.boundary_conditions("left", displacement_r="0 m")
     if support == "fixed":
-        plate.add_boundary_condition("fixed", boundary="right")
+        plate.boundary_conditions("right", fixed=True)
     else:
-        plate.add_boundary_condition("disp_z = 0", boundary="right")
-    problem.solve(report="none")
+        plate.boundary_conditions("right", displacement_z="0 m")
+    plate.postprocessors("centre", value="displacement_z", point=["0 m"])
     rigidity = E * H**3 / (12 * (1 - nu**2))
-    centre = problem.sample("disp_z", [[0.0, 0.0, 0.0]])[0]
+    centre = plate.solve(report="none").postprocessor("centre")[-1]
     assert abs(centre) == pytest.approx(factor * load * radius**4 / (64 * rigidity), rel=1e-3)
 
 
 @pytest.mark.parametrize("theory, form", beam_forms)
 def test_half_of_a_simply_supported_beam_with_a_plane_of_symmetry(theory, form):
     # The left half, pinned at x = 0 and symmetric at the centre: w(L/2) as for the whole beam.
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=beam_length / 2, num_elements=32)
-    problem = dualmesh.Problem(mesh, method="fem")
-    beam = problem.add_physics(
-        "solid_mechanics",
-        formulation="beam",
-        theory=theory,
-        beam_formulation=form,
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        cross_section={"width": beam_width, "height": beam_height},
-        transverse_load=beam_load,
-    )
-    beam.add_boundary_condition(["disp_x = 0", "disp_z = 0"], boundary="left")
-    beam.add_boundary_condition("symmetry", boundary="right")
-    problem.solve(report="none")
+    beam = loaded_beam(theory, form, length=beam_length / 2, cells=32)
+    beam.boundary_conditions("left", displacement_x="0 m", displacement_z="0 m")
+    beam.boundary_conditions("right", "symmetry")
+    beam.postprocessors("centre", value="displacement_z", point=[f"{beam_length / 2} m"])
     bending, shear = _flexibilities(theory)
     exact = 5 * beam_load * beam_length**4 / 384 * bending + beam_load * beam_length**2 / 8 * shear
-    centre = problem.sample("disp_z", [[beam_length / 2, 0.0, 0.0]])[0]
-    assert centre == pytest.approx(exact, rel=1e-3)
+    assert beam.solve(report="none").postprocessor("centre")[-1] == pytest.approx(exact, rel=1e-3)
 
 
 @pytest.mark.parametrize(
     "inputs, message",
     [
-        (dict(formulation="plate", youngs_modulus=E, poissons_ratio=nu), "give the thickness"),
-        (dict(formulation="plate", youngs_modulus=E, thickness=0.1), "give the poissons_ratio"),
+        (dict(formulation="plate", Young_modulus=E, Poisson_ratio=nu), "give the thickness"),
+        (dict(formulation="plate", Young_modulus=E, thickness=0.1), "give the Poisson_ratio"),
         (
             dict(
                 formulation="beam",
                 theory="Timoshenko",
-                youngs_modulus=E,
+                Young_modulus=E,
                 cross_section={"width": 0.1, "height": 0.2},
             ),
-            "give the poissons_ratio",
+            "give the Poisson_ratio",
         ),
         (
             dict(formulation="beam", bending_stiffness=1.0e5),
-            "needs extensional_stiffness as well",
+            "needs axial_stiffness as well",
         ),
         (
             dict(
                 formulation="plate",
-                extensional_stiffness=1.0e8,
-                bending_stiffness=1.0e5,
-                shear_stiffness=1.0e7,
+                membrane_stiffness=1.0e8,
+                flexural_rigidity=1.0e5,
+                transverse_shear_stiffness=1.0e7,
             ),
-            "give the poissons_ratio",
+            "give the Poisson_ratio",
         ),
         (
             dict(
                 formulation="beam",
                 theory="Timoshenko",
-                extensional_stiffness=1.0e8,
+                axial_stiffness=1.0e8,
                 bending_stiffness=1.0e5,
             ),
             "needs shear_stiffness as well",
@@ -466,7 +467,7 @@ def test_half_of_a_simply_supported_beam_with_a_plane_of_symmetry(theory, form):
         (
             dict(
                 formulation="beam",
-                extensional_stiffness=1.0e8,
+                axial_stiffness=1.0e8,
                 bending_stiffness=1.0e5,
                 shear_stiffness=1.0e7,
             ),
@@ -476,17 +477,17 @@ def test_half_of_a_simply_supported_beam_with_a_plane_of_symmetry(theory, form):
             dict(
                 formulation="beam",
                 theory="Timoshenko",
-                youngs_modulus=E,
-                poissons_ratio=nu,
-                cross_section={"area": 0.02, "second_moment": 6.0e-5},
+                Young_modulus=E,
+                Poisson_ratio=nu,
+                cross_section={"area": 0.02, "second_moment_of_area": 6.0e-5},
             ),
-            "needs its 'shear_correction'",
+            "needs its 'shear_correction_factor'",
         ),
         (
             dict(
                 formulation="beam",
-                youngs_modulus=E,
-                poissons_ratio=nu,
+                Young_modulus=E,
+                Poisson_ratio=nu,
                 thickness=0.1,
                 cross_section={"width": 0.1, "height": 0.2},
             ),
@@ -495,12 +496,12 @@ def test_half_of_a_simply_supported_beam_with_a_plane_of_symmetry(theory, form):
         (
             dict(
                 formulation="plate",
-                youngs_modulus=E,
-                poissons_ratio=nu,
+                Young_modulus=E,
+                Poisson_ratio=nu,
                 thickness=0.1,
-                axial_load=1.0e3,
+                axial_line_load=1.0e3,
             ),
-            "as 'in_plane_load', not 'axial_load'",
+            "axial_line_load are per unit length of a beam",
         ),
     ],
 )
@@ -511,7 +512,7 @@ def test_an_incomplete_or_redundant_section_is_refused_by_name(inputs, message):
         if dimension == 2
         else dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=4)
     )
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     # A section the kernels refuse is refused when the problem builds them.
     with pytest.raises(ValueError, match=message):
         problem.add_physics("solid_mechanics", **inputs)
@@ -520,13 +521,13 @@ def test_an_incomplete_or_redundant_section_is_refused_by_name(inputs, message):
 
 def test_a_beam_on_a_quadratic_mesh_is_refused():
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=4).second_order()
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     with pytest.raises(ValueError, match="takes Edge2 elements"):
         problem.add_physics(
             "solid_mechanics",
             formulation="beam",
-            youngs_modulus=E,
-            poissons_ratio=nu,
+            Young_modulus=E,
+            Poisson_ratio=nu,
             cross_section={"width": 0.1, "height": 0.2},
         )
 
@@ -548,7 +549,7 @@ def test_a_stepped_cantilever_of_two_physics_has_the_exact_tip_deflection(theory
     # Unit-load method: w(L) = q/(8 EI1) (L^4 - (L - a)^4) + q/(8 EI2) (L - a)^4, plus for
     # Timoshenko the shear terms q/(2 kGA1) (L^2 - (L - a)^2) + q/(2 kGA2) (L - a)^2.
     length, step, heights = 2.0, 1.0, {"thick": 0.2, "thin": 0.1}
-    problem = dualmesh.Problem(_two_block_line(length, step, 64), method="fem")
+    problem = dualmesh.engine.Problem(_two_block_line(length, step, 64), method="fem")
     physics = {}
     for block, height in heights.items():
         physics[block] = problem.add_physics(
@@ -556,10 +557,10 @@ def test_a_stepped_cantilever_of_two_physics_has_the_exact_tip_deflection(theory
             formulation="beam",
             theory=theory,
             beam_formulation=form,
-            youngs_modulus=E,
-            poissons_ratio=nu,
+            Young_modulus=E,
+            Poisson_ratio=nu,
             cross_section={"width": beam_width, "height": height},
-            transverse_load=beam_load,
+            line_load=beam_load,
             block=[block],
         )
     physics["thick"].add_boundary_condition("fixed", boundary="left")
@@ -574,7 +575,7 @@ def test_a_stepped_cantilever_of_two_physics_has_the_exact_tip_deflection(theory
             beam_load / (2 * shear["thick"]) * (length**2 - rest**2)
             + beam_load / (2 * shear["thin"]) * rest**2
         )
-    tip = problem.sample("disp_z", [[length, 0.0, 0.0]])[0]
+    tip = problem.sample("displacement_z", [[length, 0.0, 0.0]])[0]
     assert tip == pytest.approx(exact, rel=2e-3)
     # The stress of one physics has a row per element, NaN on the other block.
     stress = physics["thin"].stress(z="top")
@@ -594,39 +595,31 @@ def test_an_end_condition_after_the_first_solve_is_refused():
     [
         (dict(thickness=-0.1), "thickness must be positive"),
         (dict(cross_section={"width": 0.1, "height": -0.2}), r"cross_section\['height'\] must be"),
-        (dict(foundation_modulus=-1.0e8), "foundation_modulus must not be negative"),
+        (dict(foundation_stiffness=-1.0e8), "foundation_stiffness must not be negative"),
     ],
 )
 def test_a_negative_size_or_modulus_is_refused(inputs, message):
     with pytest.raises(ValueError, match=message):
         dualmesh.physics.create(
-            "solid_mechanics", "solid", dict(formulation="beam", youngs_modulus=E, **inputs)
+            "solid_mechanics", "solid", dict(formulation="beam", Young_modulus=E, **inputs)
         )
 
 
-@pytest.mark.parametrize("method", ["fem", "dmcdm"])
+@pytest.mark.parametrize("method", ["FEM", "DMCDM"])
 def test_a_very_thin_displacement_beam_converges_at_its_round_off_level(method):
     # L/h = 1e4: the residual stops at round-off of 1e-5 of its first value, which Newton's method
     # accepts once the steps are below 1e-8; the tip is q L^4 / (8 EI) + q L^2 / (2 k G A).
     length, width = 2.0, 0.1
     height = length / 1.0e4
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=length, num_elements=64)
-    problem = dualmesh.Problem(mesh, method=method)
-    beam = problem.add_physics(
-        "solid_mechanics",
-        formulation="beam",
-        theory="Timoshenko",
-        beam_formulation="displacement",
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        cross_section={"width": width, "height": height},
-        transverse_load=1.0,
-    )
-    beam.add_boundary_condition("fixed", boundary="left")
-    problem.solve(report="none")
+    beam = dualmesh.Problem({"mesh": segment(length, 64), "method": method})
+    beam_physics(beam, "Timoshenko", "displacement", width, height)
+    beam.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu)
+    beam.loads(line_load="1 N/m")
+    beam.boundary_conditions("left", fixed=True)
+    beam.postprocessors("tip", value="displacement_z", point=[f"{length} m"])
     inertia, area = width * height**3 / 12, width * height
     exact = length**4 / (8 * E * inertia) + length**2 / (2 * 5 / 6 * E / (2 * (1 + nu)) * area)
-    assert problem.sample("disp_z", [[length, 0.0, 0.0]])[0] == pytest.approx(exact, rel=1e-4)
+    assert beam.solve(report="none").postprocessor("tip")[-1] == pytest.approx(exact, rel=1e-4)
 
 
 # ---------------------------------------------------------------------------
@@ -638,10 +631,11 @@ top_expansion, bottom_expansion = 7.0e-6, 2.3e-5
 
 
 def _power_law_modulus(height):
-    """E(z) = E_b + (E_t - E_b) ((z + h/2)/h)^2, an expression of the height z above the
+    """E(z) = E_b + (E_t - E_b) ((z + h/2)/h)^2, a formula of the height z above the
     mid-surface."""
+    contrast = top_modulus - bottom_modulus
     return (
-        f"{bottom_modulus!r} + {top_modulus - bottom_modulus!r}*((z + {height / 2!r})/{height!r})^2"
+        f"[{bottom_modulus!r} Pa] + [{contrast!r} Pa]*((z + [{height / 2!r} m])/[{height!r} m])^2"
     )
 
 
@@ -682,29 +676,25 @@ def test_a_power_law_graded_cantilever_stretches_and_bends_as_its_section_requir
     checks."""
     q, length = beam_load, beam_length
     tension = q * length**2
-    mesh = dualmesh.generate_line_mesh(start=0.0, end=length, num_elements=64)
-    problem = dualmesh.Problem(mesh, method="fem")
-    beam = problem.add_physics(
-        "solid_mechanics",
-        formulation="beam",
-        theory=theory,
-        beam_formulation=form,
-        youngs_modulus=_power_law_modulus(beam_height),
-        poissons_ratio=nu,
-        cross_section={"width": beam_width, "height": beam_height},
-        transverse_load=q,
+    beam = dualmesh.Problem({"mesh": segment(length, 64)})
+    beam_physics(beam, theory, form, beam_width, beam_height)
+    beam.properties(Young_modulus=_power_law_modulus(beam_height), Poisson_ratio=nu)
+    beam.loads(
+        line_load=f"{q} N/m",
+        point_loads=[{"point": [f"{length} m"], "force": [f"{tension} N", "0 N"]}],
     )
-    beam.add_boundary_condition("fixed", boundary="left")
-    problem.add_point_source(variable="disp_x", value=tension, points=[length])
-    problem.solve(report="none")
+    beam.boundary_conditions("left", fixed=True)
+    for name, component in (("u_tip", "displacement_x"), ("w_tip", "displacement_z")):
+        beam.postprocessors(name, value=component, point=[f"{length} m"])
+    solution = beam.solve(report="none")
     a, b, d = (beam_width * value for value in _power_law_section(beam_height))
     determinant = a * d - b**2
     u_tip = (d * tension * length + b * q * length**3 / 6) / determinant
     w_tip = (b * tension * length**2 / 2 + a * q * length**4 / 8) / determinant
     if theory == "Timoshenko":
         w_tip += q * length**2 / (2 * 5 / 6 * a / (2 * (1 + nu)))
-    assert problem.sample("disp_x", [[length, 0.0, 0.0]])[0] == pytest.approx(u_tip, rel=1e-3)
-    assert problem.sample("disp_z", [[length, 0.0, 0.0]])[0] == pytest.approx(w_tip, rel=1e-3)
+    assert solution.postprocessor("u_tip")[-1] == pytest.approx(u_tip, rel=1e-3)
+    assert solution.postprocessor("w_tip")[-1] == pytest.approx(w_tip, rel=1e-3)
 
 
 def test_a_heated_graded_classical_circular_plate_has_its_thermal_force_and_moment():
@@ -729,29 +719,20 @@ def test_a_heated_graded_classical_circular_plate_has_its_thermal_force_and_mome
     $\Delta\alpha = \alpha_t - \alpha_b$.  Then $u(a) = e_0 a$ and, with $k = -w''$ and
     $w(a) = 0$, $w(0) = k a^2 / 2$.  A thermal moment left out would leave $k$ near zero."""
     radius = 0.1
-    problem = _heated(
-        dualmesh.generate_line_mesh(start=0.0, end=radius, num_elements=64),
-        coordinates="axisymmetric",
+    plate = heated_input({**segment(radius, 64), "coordinate_system": "axisymmetric"})
+    plate.physics(
+        "solid_mechanics", formulation="circular_plate", theory="classical", thickness=f"{H} m"
     )
-    plate = problem.add_physics(
-        "solid_mechanics",
-        formulation="circular_plate",
-        theory="classical",
-        youngs_modulus=_power_law_modulus(H),
-        poissons_ratio=nu,
-        thickness=H,
+    expansion = (
+        f"[{bottom_expansion!r} 1/K] + [{top_expansion - bottom_expansion!r} 1/K]"
+        f"*(z/[{H!r} m] + 0.5)"
     )
-    plate.add_boundary_condition("disp_r = 0", boundary="left")
-    plate.add_boundary_condition("disp_z = 0", boundary="right")
-    expansion = f"{bottom_expansion!r} + {top_expansion - bottom_expansion!r}*(z/{H!r} + 0.5)"
-    problem.add_coupling(
-        "thermal_expansion",
-        heat_conduction=None,
-        solid_mechanics=plate,
-        linear_expansion_coefficient=expansion,
-        stress_free_temperature=t0,
-    )
-    problem.solve(report="none")
+    plate.properties(Young_modulus=_power_law_modulus(H), Poisson_ratio=nu)
+    plate.boundary_conditions("left", displacement_r="0 m")
+    plate.boundary_conditions("right", displacement_z="0 m")
+    plate.postprocessors("edge", value="displacement_r", point=[f"{radius} m"])
+    plate.postprocessors("centre", value="displacement_z", point=["0 m"])
+    solution = expanded(plate, expansion)
     a, b, d = _power_law_section(H)
     modulus, expansion_contrast = top_modulus - bottom_modulus, top_expansion - bottom_expansion
     force = H * (
@@ -768,7 +749,7 @@ def test_a_heated_graded_classical_circular_plate_has_its_thermal_force_and_mome
     strain, curvature = numpy.linalg.solve(
         [[a, b], [b, d]], [(t1 - t0) * force, (t1 - t0) * moment]
     )
-    edge = problem.sample("disp_r", [[radius, 0.0, 0.0]])[0]
-    centre = problem.sample("disp_z", [[0.0, 0.0, 0.0]])[0]
+    edge = solution.postprocessor("edge")[-1]
+    centre = solution.postprocessor("centre")[-1]
     assert edge == pytest.approx(strain * radius, rel=1e-3)
     assert centre == pytest.approx(curvature * radius**2 / 2, rel=1e-3)

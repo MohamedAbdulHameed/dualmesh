@@ -31,7 +31,7 @@ def plate() -> dict:
                 }
             },
         },
-        "time": {"end_time": "600 s", "initial_time_step": "1 s"},
+        "time": {"end_time": "600 s", "time_step": "1 s"},
     }
 
 
@@ -72,6 +72,7 @@ def test_the_defaults_are_filled_and_the_quantities_converted_to_SI():
             "cell_type": "quadrilateral",
             "origin": [0.0, 0.0],
             "grading": [1.0, 1.0],
+            "order": 1,
         },
         "coordinate_system": "cartesian",
     }
@@ -114,6 +115,14 @@ def test_a_mesh_file_states_the_unit_of_its_coordinates(tmp_path):
             {"segment": {"length": "1 m", "cells": 4}, "coordinate_system": "axisymmetric"},
             "a segment has space dimension 1",
         ),
+        (
+            {"rectangle": {"size": ["0.2 m", "0.1 m"], "cells": [4, 2], "order": 3}},
+            "mesh.rectangle.order: expects an integer from 1 to 2",
+        ),
+        (
+            {"box": {"size": ["1 m"] * 3, "cells": [1] * 3, "order": "quadratic"}},
+            "mesh.box.order: expects an integer",
+        ),
     ],
 )
 def test_a_bad_mesh_is_refused_with_its_key(mesh, message):
@@ -122,11 +131,21 @@ def test_a_bad_mesh_is_refused_with_its_key(mesh, message):
 
 
 @pytest.mark.parametrize(
+    "path, value",
+    [
+        (("properties", "density"), 7850),
+        (("initial_conditions", "temperature"), 293),
+        (("time", "end_time"), 600),
+    ],
+)
+def test_a_value_without_a_unit_is_the_value_in_SI_units(path, value):
+    """A bare number is an SI value, as a number in the Python interface is."""
+    schema.validate(changed(plate(), path, value))
+
+
+@pytest.mark.parametrize(
     "path, value, message",
     [
-        (("properties", "density"), 7850, "has no unit"),
-        (("initial_conditions", "temperature"), 293, "has no unit"),
-        (("time", "end_time"), 600, "has no unit"),
         (("properties", "density"), "7850 kg/m^2", "kg/m^3"),
         (
             ("boundary_conditions", "right", "convection", "heat_transfer_coefficient"),
@@ -135,9 +154,7 @@ def test_a_bad_mesh_is_refused_with_its_key(mesh, message):
         ),
     ],
 )
-def test_a_value_without_its_unit_or_of_the_wrong_dimension_is_refused_with_its_key(
-    path, value, message
-):
+def test_a_value_of_the_wrong_dimension_is_refused_with_its_key(path, value, message):
     with raises_naming(".".join(path), message):
         schema.validate(changed(plate(), path, value))
 
@@ -203,15 +220,15 @@ steady_adaptivity = {
         ),
         (
             ("postprocessors", "peak"),
-            {"maximum": "temperature", "region": "domain"},
-            "postprocessors.peak.region",
-            "takes no region",
+            {"maximum": "temperature", "point": ["0 m", "0 m"]},
+            "postprocessors.peak.point",
+            "a maximum takes the whole domain, a block or a boundary, so it takes no point",
         ),
         (
             ("physics", "heat_conduction"),
             {"method": "FEM"},
-            "physics.heat_conduction.method",
-            "one problem takes one method, and the input gives FEM and DMCDM",
+            "physics.heat_conduction",
+            "unknown key 'method'",
         ),
         (
             ("physics", "solid_mechanics"),
@@ -227,38 +244,43 @@ def test_an_input_that_the_engine_does_not_run_is_refused_at_its_key(path, value
         schema.validate(tree)
 
 
-def test_mesh_adaptivity_takes_an_interval_in_a_transient_run_only():
+def test_mesh_adaptivity_takes_a_step_interval_in_a_transient_run_only():
     steady = changed(changed(plate(), ("time",), deleted), ("mesh_adaptivity",), steady_adaptivity)
-    assert "interval" not in schema.validate(steady)["mesh_adaptivity"]
-    with raises_naming("mesh_adaptivity.interval", "takes no interval"):
-        schema.validate(changed(steady, ("mesh_adaptivity", "interval"), 2))
+    assert "step_interval" not in schema.validate(steady)["mesh_adaptivity"]
+    with raises_naming("mesh_adaptivity.step_interval", "takes no step_interval"):
+        schema.validate(changed(steady, ("mesh_adaptivity", "step_interval"), 2))
     transient = changed(plate(), ("mesh_adaptivity",), steady_adaptivity)
-    with raises_naming("mesh_adaptivity", "the key 'interval' is missing"):
+    with raises_naming("mesh_adaptivity", "the key 'step_interval' is missing"):
         schema.validate(transient)
     with raises_naming("mesh_adaptivity", "unknown key 'indicator'"):
         schema.validate(changed(steady, ("mesh_adaptivity", "indicator"), "gradient_recovery"))
 
 
-def test_the_output_takes_an_interval_in_a_transient_run_only():
-    """The interval counts accepted steps: a transient run writes every step without one, and a
+def test_the_output_takes_a_step_interval_in_a_transient_run_only():
+    """The step interval counts accepted steps: a transient run writes every step without one, and a
     steady run, which writes once, refuses one."""
     files = {"file": "plate", "fields": ["temperature"]}
     transient = changed(plate(), ("output",), files)
-    assert schema.validate(transient)["output"]["interval"] == 1
-    assert schema.validate(changed(transient, ("output", "interval"), 5))["output"]["interval"] == 5
+    assert schema.validate(transient)["output"]["step_interval"] == 1
+    assert (
+        schema.validate(changed(transient, ("output", "step_interval"), 5))["output"][
+            "step_interval"
+        ]
+        == 5
+    )
     steady = changed(transient, ("time",), deleted)
-    assert "interval" not in schema.validate(steady)["output"]
-    with raises_naming("output.interval", "takes no interval"):
-        schema.validate(changed(steady, ("output", "interval"), 1))
+    assert "step_interval" not in schema.validate(steady)["output"]
+    with raises_naming("output.step_interval", "takes no step_interval"):
+        schema.validate(changed(steady, ("output", "step_interval"), 1))
 
 
-def test_a_property_per_region_names_the_regions_of_the_mesh():
+def test_a_property_per_block_names_the_blocks_of_the_mesh():
     assert property_of({"domain": "45 W/(m*K)"}) == {
         "unit": "W/(m*K)",
         "value": None,
-        "regions": {"domain": 45.0},
+        "blocks": {"domain": 45.0},
     }
-    with raises_naming("properties.thermal_conductivity", "unknown region 'domian'", "'domain'"):
+    with raises_naming("properties.thermal_conductivity", "unknown block 'domian'", "'domain'"):
         property_of({"domian": "45 W/(m*K)"})
 
 
@@ -272,6 +294,7 @@ def test_a_physics_takes_its_options_with_their_values():
         "formulation": "plane_stress",
         "kinematics": "finite",
         "strain_energy": "neo-Hookean",
+        "inertia": "included",
     }
     with raises_naming("physics.solid_mechanics.kinematics", "'finite'"):
         schema.validate(changed(plate(), ("physics", "solid_mechanics"), {"kinematics": "finit"}))
@@ -285,20 +308,20 @@ def test_a_physics_takes_its_options_with_their_values():
     "step_control, expected",
     [
         ({"by": "iterations"}, {"by": "iterations"}),
-        ({"by": "error", "relative_tolerance": 1e-4}, {"by": "error", "relative_tolerance": 1e-4}),
+        ({"by": "error", "error_tolerance": 1e-4}, {"by": "error", "error_tolerance": 1e-4}),
         ({"by": "fixed"}, {"by": "fixed"}),
     ],
 )
 def test_each_step_control_takes_its_own_setting(step_control, expected):
     validated = schema.validate(changed(plate(), ("time", "step_control"), step_control))
     assert validated["time"]["step_control"] == expected
-    # The input selects no projection of a flow, which the Courant controller needs.
-    with raises_naming("time.step_control.by", "unknown value 'Courant'"):
+    # The plate has no flow advanced by the projection, whose velocity the Courant number measures.
+    with raises_naming("time.step_control.by", "needs fluid_dynamics with time_integration"):
         schema.validate(changed(plate(), ("time", "step_control"), {"by": "Courant"}))
-    with raises_naming("time.step_control", "unknown key 'relative_tolerance'"):
+    with raises_naming("time.step_control", "unknown key 'error_tolerance'"):
         schema.validate(
             changed(
-                plate(), ("time", "step_control"), {"by": "iterations", "relative_tolerance": 1e-3}
+                plate(), ("time", "step_control"), {"by": "iterations", "error_tolerance": 1e-3}
             )
         )
 
@@ -306,14 +329,68 @@ def test_each_step_control_takes_its_own_setting(step_control, expected):
 @pytest.mark.parametrize(
     "definition, message",
     [
-        ({"average": "temperature", "maximum": "temperature"}, "expects exactly one of"),
-        ({"point_value": "temperature", "point": ["0.2 m"]}, "expects a list of 2 entries"),
-        ({"boundary_flux": "heat_flux", "boundary": "rigth"}, "'right'"),
+        ({"average": "temperature", "maximum": "temperature"}, "expects exactly one reduction"),
+        ({"value": "temperature", "point": ["0.2 m"]}, "expects a list of 2 entries"),
+        ({"flow": "heat_flux", "boundary": "rigth"}, "'right'"),
+        ({"flow": "heat_flux", "boundary": ["left", "rigth"]}, "boundary[1]: unknown value"),
+        ({"flow": "heat_flux", "boundary": ["left", "left"]}, "'left' appears twice"),
+        ({"flow": "heat_flux", "boundary": []}, "got an empty list"),
+        ({"value": "temperature", "boundary": "left"}, "a value takes a point or the points"),
+        ({"maximum": "temperature", "block": "fuel"}, "block: unknown value 'fuel'"),
+        ({"value": "temperature"}, "a value needs its place, a point or the points of a line"),
+        ({"flow": "heat_flux", "block": "domain"}, "a flow takes a boundary, so it takes no block"),
+        ({"integral": "grad(temperature)", "boundary": "left"}, "the integrand is a scalar"),
+        ({"integral": "temperature", "boundary": "left", "block": "domain"}, "takes one place"),
+        ({"integral": "temperature", "boundary": "left", "point": ["0 m"]}, "takes no point"),
+        (
+            {"integral": "[1 K/m]*cell_size", "boundary": "left"},
+            "of the fields, their components, the position and the time",
+        ),
+        ({"integral": "[1 kg]*temprature", "boundary": "left"}, "temprature"),
     ],
 )
 def test_a_bad_postprocessor_is_refused_with_its_key(definition, message):
     with raises_naming("postprocessors.probe", message):
         schema.validate(changed(plate(), ("postprocessors", "probe"), definition))
+
+
+@pytest.mark.parametrize(
+    "integrand, expected",
+    [(1, 1.0), ("1", "1"), ("2 W/m^2", "[2 W/m^2]"), ("[2 W/(m^2*K)]*temperature", None)],
+)
+def test_an_integral_over_a_boundary_takes_a_number_or_a_formula(integrand, expected):
+    """The area of a boundary is the integral of 1, a quantity is a constant formula, and a
+    formula reads the fields; the boundary is one name or a list of names."""
+    definition = {"integral": integrand, "boundary": ["left", "top"]}
+    validated = schema.validate(changed(plate(), ("postprocessors", "probe"), definition))
+    result = validated["postprocessors"]["probe"]
+    assert result["boundary"] == ["left", "top"]
+    assert result["integral"] == (integrand if expected is None else expected)
+
+
+def test_a_value_at_a_point_takes_a_name_of_its_own_and_the_values_of_fields():
+    """A boundary_conditions entry with a point holds the values of fields at that point."""
+    tree = changed(
+        plate(),
+        ("boundary_conditions", "reference"),
+        {"point": ["0.1 m", "0 m"], "temperature": "300 K"},
+    )
+    validated = schema.validate(tree)["boundary_conditions"]["reference"]
+    assert validated == {"point": [0.1, 0.0], "temperature": 300.0}
+    refused = [
+        ("left", {"point": ["0 m", "0 m"], "temperature": "300 K"}, "'left' is a boundary"),
+        ("reference", {"point": ["0 m"], "temperature": "300 K"}, "point: expects a list of 2"),
+        ("reference", {"point": ["0 m", "0 m"]}, "needs the value of a field there"),
+        (
+            "reference",
+            {"point": ["0 m", "0 m"], "heat_flux": "1 W/m^2"},
+            "reference.heat_flux: a point holds the value of a field",
+        ),
+        ("reference", {"point": ["0 m", "0 m"], "temperature": "3 m"}, "reference.temperature"),
+    ]
+    for name, entry, message in refused:
+        with raises_naming(f"boundary_conditions.{name}", message):
+            schema.validate(changed(plate(), ("boundary_conditions", name), entry))
 
 
 def test_the_solver_takes_PETSc_options_without_their_dash():
@@ -325,7 +402,7 @@ def test_the_solver_takes_PETSc_options_without_their_dash():
     # is a flag without a value, as in the Python interface.
     assert schema.validate(changed(plate(), ("solver",), solver))["solver"] == {
         "relative_tolerance": 1.0e-8,
-        "petsc_options": {"ksp_type": "gmres", "snes_monitor": True},
+        "PETSc_options": {"ksp_type": "gmres", "snes_monitor": True},
     }
     with raises_naming("solver", "without the leading dash"):
         schema.validate(changed(plate(), ("solver",), {"PETSc_options": {"-ksp_type": "gmres"}}))
@@ -348,3 +425,88 @@ def test_a_misspelled_key_names_the_nearest_valid_key(path, wrong, right):
     node[wrong] = node.pop(path[-1])
     with raises_naming(wrong, right):
         schema.validate(tree)
+
+
+@pytest.mark.parametrize(
+    "flow",
+    [
+        {},
+        {"formulation": "equal_order"},
+        {"formulation": "penalty", "penalty_parameter": "1e8 Pa*s"},
+    ],
+)
+def test_the_tree_takes_the_method_that_the_engine_takes(flow):
+    """A problem without a method takes one from its flow, and the schema, which checks the options
+    that the method decides, takes the same method as the engine that solves it, whether the flow
+    gives its formulation or leaves it to its default."""
+    from dualmesh.input.build import build_problem
+
+    tree = {
+        "mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}},
+        "physics": {"fluid_dynamics": flow, "heat_conduction": {}},
+        "properties": {
+            "density": "1 kg/m^3",
+            "dynamic_viscosity": "1 Pa*s",
+            "thermal_conductivity": "1 W/(m*K)",
+            "specific_heat_capacity": "1 J/(kg*K)",
+        },
+    }
+    validated = schema.validate(tree)
+    engine, _, _ = build_problem(validated)
+    assert schema.tree_method(schema.context(tree, ".")) == engine.method
+
+
+def test_a_property_of_your_own_declares_the_SI_unit_of_its_dimension():
+    """A bare number is an SI value, in a value as in a formula, so a property outside the
+    vocabulary declares an SI unit. A unit with another factor would make the value 1 and the
+    formula "1*1" differ by that factor."""
+    tree = plate()
+    tree["properties"]["trap_density"] = {"unit": "mol/m^3", "value": 10}
+    assert schema.validate(tree)["properties"]["trap_density"]["value"] == 10.0
+    tree["properties"]["trap_density"] = {"unit": "mol/cm^3", "value": 10}
+    with raises_naming("properties.trap_density.unit", "the SI unit of its dimension, mol/m^3"):
+        schema.validate(tree)
+
+
+@pytest.mark.parametrize(
+    "key, entry, where, message",
+    [
+        (
+            "convektion",
+            {"heat_transfer_coefficient": 25, "ambient_temperature": 293},
+            "boundary_conditions.top.convektion",
+            "Did you mean 'convection'?",
+        ),
+        (
+            "radiation",
+            {"heat_transfer_coefficient": 25, "ambient_temperature": 293},
+            "boundary_conditions.top.radiation.heat_transfer_coefficient",
+            "radiation takes emissivity and ambient_temperature",
+        ),
+        (
+            "convection",
+            {"heat_transfer_coefficient": 25},
+            "boundary_conditions.top.convection",
+            "convection needs ambient_temperature",
+        ),
+        ("convection", 25, "boundary_conditions.top.convection", "takes a mapping"),
+    ],
+)
+def test_a_condition_of_several_constants_is_checked_at_its_key(key, entry, where, message):
+    """convection and radiation take their own constants, and a misspelled condition of several
+    constants is answered with the closest name, where the input gives it."""
+    tree = plate()
+    tree["boundary_conditions"]["top"] = {key: entry}
+    with raises_naming(where, message):
+        schema.validate(tree)
+
+
+def test_the_names_of_the_tree_are_those_of_the_vocabulary():
+    """The kinds of the interfaces and the conditions of several constants are tables of the
+    schema that carry their data, and their names are the choices of the vocabulary."""
+    from dualmesh.units import option_choices
+
+    assert tuple(schema.interface_physics) == option_choices("interface")
+    assert tuple(schema.condition_blocks) == option_choices("condition_block")
+    assert schema.reductions == option_choices("reduction")
+    assert schema.mesh_forms == option_choices("mesh_form")

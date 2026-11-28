@@ -52,21 +52,22 @@ elasticity(int n, Method method)
 {
   auto mesh = std::make_shared<Mesh>(generateBoxMesh(grid(n), grid(n), grid(n), "Hex8"));
   auto problem = std::make_unique<Problem>(mesh, method);
-  const std::vector<std::string> displacements = {"disp_x", "disp_y", "disp_z"};
+  const std::vector<std::string> displacements = {
+      "displacement_x", "displacement_y", "displacement_z"};
   for (const auto & d : displacements)
     problem->addVariable(d);
   problem->addObject("small_strain_stress",
                      "stress",
                      params("small_strain_stress",
-                            {{"displacements", displacements},
+                            {{"displacement", displacements},
                              {"formulation", std::string("three_dimensional")},
-                             {"youngs_modulus", 200.0e9},
-                             {"poissons_ratio", 0.3}}));
+                             {"Young_modulus", 200.0e9},
+                             {"Poisson_ratio", 0.3}}));
   for (int c = 0; c < 3; ++c)
     problem->addObject("stress_divergence",
                        "sd_" + std::to_string(c),
                        params("stress_divergence",
-                              {{"variable", displacements[c]}, {"displacements", displacements}}));
+                              {{"variable", displacements[c]}, {"displacement", displacements}}));
   for (int c = 0; c < 3; ++c)
     problem->addObject("Dirichlet",
                        "fix_" + std::to_string(c),
@@ -77,7 +78,7 @@ elasticity(int n, Method method)
   problem->addObject("Dirichlet",
                      "pull",
                      params("Dirichlet",
-                            {{"variable", std::string("disp_x")},
+                            {{"variable", std::string("displacement_x")},
                              {"boundary", std::vector<std::string>{"right"}},
                              {"value", 1.0e-3}}));
   problem->initialize();
@@ -125,15 +126,15 @@ projection(int n, int steps, int order, int vectors, const std::string & method_
                       name + "_viscous",
                       params("viscous_stress",
                              {{"variable", name},
-                              {"velocities", velocities},
+                              {"velocity", velocities},
                               {"dynamic_viscosity", 0.01},
-                              {"form", std::string("laplacian")}}));
-    problem.addObject("pressure_gradient",
-                      name + "_pressure",
-                      params("pressure_gradient",
-                             {{"variable", name},
-                              {"velocities", velocities},
-                              {"pressure", std::string("pressure")}}));
+                              {"viscous_form", std::string("laplacian")}}));
+    problem.addObject(
+        "pressure_gradient",
+        name + "_pressure",
+        params(
+            "pressure_gradient",
+            {{"variable", name}, {"velocity", velocities}, {"pressure", std::string("pressure")}}));
     problem.addObject("advection",
                       name + "_advection",
                       params("advection", {{"variable", name}, {"velocity", velocities}}));
@@ -143,14 +144,14 @@ projection(int n, int steps, int order, int vectors, const std::string & method_
   problem.addObject("mass_conservation",
                     "mass",
                     params("mass_conservation",
-                           {{"variable", std::string("pressure")}, {"velocities", velocities}}));
+                           {{"variable", std::string("pressure")}, {"velocity", velocities}}));
   for (const auto & [name, primary, secondary] :
        std::vector<std::tuple<std::string, std::string, std::string>>{
            {"periodic_x", "left", "right"}, {"periodic_y", "bottom", "top"}})
     problem.addObject(
         "periodic", name, params("periodic", {{"primary", primary}, {"secondary", secondary}}));
   ProjectionSettings settings;
-  settings.order = order;
+  settings.time_order = order;
   settings.pressure_projection_vectors = vectors;
   settings.pressure_tolerance = settings.velocity_tolerance = 1e-8;
   auto solver = std::make_shared<ProjectionSolver>(problem, settings);
@@ -158,10 +159,10 @@ projection(int n, int steps, int order, int vectors, const std::string & method_
   // The step of a Courant number of one half at the largest speed, one.
   const double h = two_pi / n;
   TransientOptions transient;
-  transient.dt = 0.5 * h;
-  transient.end_time = steps * transient.dt;
+  transient.time_step = 0.5 * h;
+  transient.end_time = steps * transient.time_step;
   // Fixed steps: the run times the given number of steps of the given size.
-  transient.time_stepper = "fixed";
+  transient.step_control = "fixed";
   // The wall time after every step: the first ten steps (the setup of the solvers, the steps of lower order) are left out of the time per step.
   const int warmup = 10;
   std::vector<double> stamps;

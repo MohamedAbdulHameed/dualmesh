@@ -7,6 +7,8 @@ pressure and a stress 1e-3, a density 1e-9, a dynamic viscosity 1e-3, a conducti
 specific heat 1e6, a volumetric heat source 1e-3, a force per volume 1e-6 and an acceleration
 1e3.  The physics is the same, so the two runs must take the same Newton and linear iterations and
 give the same solution, converted back.  They are solved with the defaults, as a user would.
+The input converts every quantity to SI before the engine sees it, so the numbers in
+millimetres that this test gives the solvers are a problem of the engine, built on it.
 """
 
 from __future__ import annotations
@@ -23,15 +25,15 @@ to_mm = {
     "velocity_y": millimetres_per_metre,
     "pressure": 1 / millimetres_per_metre,
     "temperature": 1.0,
-    "disp_x": millimetres_per_metre,
-    "disp_y": millimetres_per_metre,
+    "displacement_x": millimetres_per_metre,
+    "displacement_y": millimetres_per_metre,
 }
 
 
 def channel(scale, solve):
     """A developing channel flow at Re = 50 that carries heat from a warm wall, at 300 K."""
     mesh = dualmesh.generate_rectangle_mesh(0, 3 * scale, 0, scale, 24, 8)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     flow = problem.add_physics(
         "fluid_dynamics",
         density=1000.0 / scale**3,
@@ -43,7 +45,7 @@ def channel(scale, solve):
         "heat_conduction",
         thermal_conductivity=0.6 * scale,
         density=1000.0 / scale**3,
-        specific_heat=4000.0 * scale**2,
+        specific_heat_capacity=4000.0 * scale**2,
         initial_condition=300.0,
     )
     problem.add_coupling("nonisothermal_flow", heat_conduction=heat, fluid_dynamics=flow)
@@ -61,7 +63,7 @@ def cavity(scale, solve):
     """Natural convection in a square cavity of side 0.1 m, at about 300 K."""
     side = 0.1 * scale
     mesh = dualmesh.generate_rectangle_mesh(0, side, 0, side, 12, 12)
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     flow = problem.add_physics(
         "fluid_dynamics",
         density=1.2 / scale**3,
@@ -72,7 +74,7 @@ def cavity(scale, solve):
         "heat_conduction",
         thermal_conductivity=0.026 * scale,
         density=1.2 / scale**3,
-        specific_heat=1005.0 * scale**2,
+        specific_heat_capacity=1005.0 * scale**2,
         initial_condition=300.0,
     )
     problem.add_coupling(
@@ -94,18 +96,18 @@ def cavity(scale, solve):
 def plate(scale, solve):
     """A steel plate in plane stress, heated by a source and held at both ends."""
     mesh = dualmesh.generate_rectangle_mesh(0, 0.2 * scale, 0, 0.05 * scale, 16, 4)
-    problem = dualmesh.Problem(mesh, method="FEM")
+    problem = dualmesh.engine.Problem(mesh, method="FEM")
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="plane_stress",
-        youngs_modulus=2e11 / scale,
-        poissons_ratio=0.3,
-        body_force=[0.0, -7.8e4 / scale**2],
+        Young_modulus=2e11 / scale,
+        Poisson_ratio=0.3,
+        body_force_density=[0.0, -7.8e4 / scale**2],
     )
     heat = problem.add_physics(
         "heat_conduction",
         thermal_conductivity=50.0 * scale,
-        heat_source=1e6 / scale,
+        volumetric_heat_source=1e6 / scale,
     )
     problem.add_coupling(
         "thermal_expansion",
@@ -124,7 +126,7 @@ def steady(problem, **options):
 
 
 def iterative(problem, **options):
-    return problem.solve(petsc_options="-dualmesh_schur lsc", report="none", **options)
+    return problem.solve(PETSc_options="-dualmesh_schur lsc", report="none", **options)
 
 
 def transient(problem):
@@ -140,7 +142,7 @@ cases = {
     "channel, Crank-Nicolson": (channel, transient, flow_variables),
     "cavity": (cavity, steady, flow_variables),
     "cavity, GMRES": (cavity, iterative, flow_variables),
-    "plate": (plate, steady, ["disp_x", "disp_y", "temperature"]),
+    "plate": (plate, steady, ["displacement_x", "displacement_y", "temperature"]),
 }
 
 

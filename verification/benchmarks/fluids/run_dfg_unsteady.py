@@ -47,7 +47,7 @@ default_out = here.parents[2] / "docs" / "_static" / "figures" / "fluids"
 def run(mesh, method):
     import dualmesh
 
-    problem = dualmesh.Problem(mesh, method=method.upper())
+    problem = dualmesh.engine.Problem(mesh, method=method.upper())
     flow = problem.add_physics(
         "fluid_dynamics",
         density=1.0,
@@ -76,8 +76,8 @@ def run(mesh, method):
     result = problem.solve_transient(
         end_time=end_time,
         time_step=1e-3,
-        time_stepper="cfl",
-        courant_number=0.5,
+        step_control={"by": "Courant"},
+        Courant_number=0.5,
         report="none",
     )
     out = {key: numpy.asarray(value) for key, value in history.items()}

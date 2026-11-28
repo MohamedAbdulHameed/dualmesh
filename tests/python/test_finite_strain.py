@@ -30,7 +30,7 @@ Lame_lambda = E * nu / ((1 + nu) * (1 - 2 * nu))
 
 
 def _stress_problem(mesh, material, displacements, coordinates="cartesian", method="fem", **extra):
-    p = dualmesh.Problem(mesh, method=method, coordinates=coordinates)
+    p = dualmesh.engine.Problem(mesh, method=method, coordinate_system=coordinates)
     for d in displacements:
         p.add_variable(d)
     formulation = {1: "axisymmetric_1d", 2: "plane_strain", 3: "three_dimensional"}[
@@ -40,16 +40,16 @@ def _stress_problem(mesh, material, displacements, coordinates="cartesian", meth
         formulation = "axisymmetric"
     p.add_property(
         material,
-        displacements=displacements,
+        displacement=displacements,
         formulation=formulation,
-        youngs_modulus=E,
-        poissons_ratio=nu,
+        Young_modulus=E,
+        Poisson_ratio=nu,
         **extra,
     )
-    stress = "first_piola_kirchhoff_stress" if material == "finite_strain_stress" else "stress"
+    stress = "first_Piola_Kirchhoff_stress" if material == "finite_strain_stress" else "stress"
     for d in displacements:
         p.add_kernel(
-            "stress_divergence", variable=d, displacements=displacements, stress_property=stress
+            "stress_divergence", variable=d, displacement=displacements, stress_property=stress
         )
     return p
 
@@ -77,7 +77,7 @@ def test_a_neo_hookean_bar_stretched_uniaxially_has_the_exact_nominal_stress(str
     pytest.importorskip("scipy")
     mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 2, 2, 2)
     p = _stress_problem(
-        mesh, "finite_strain_stress", ["ux", "uy", "uz"], stress_update="neo-Hookean"
+        mesh, "finite_strain_stress", ["ux", "uy", "uz"], strain_energy="neo-Hookean"
     )
     for v, side in (("ux", "left"), ("uy", "bottom"), ("uz", "back")):
         p.add_boundary_condition("Dirichlet", side, variable=v, value=0.0)
@@ -107,7 +107,8 @@ def test_a_rigid_rotation_rotates_the_stress_and_adds_none(update):
     a steady solve commits the material history, so that the rotation starts
     from the stretched state."""
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2)
-    p = _stress_problem(mesh, "finite_strain_stress", ["ux", "uy"], stress_update=update)
+    law = {} if update == "rotated_small_strain" else {"strain_energy": update}
+    p = _stress_problem(mesh, "finite_strain_stress", ["ux", "uy"], **law)
     stretch = 1e-3
     angle = dualmesh.SettableFunction(0.0)
     p.add_function("angle", angle)
@@ -210,13 +211,13 @@ def test_a_thick_tube_inflated_to_large_strain_by_a_follower_pressure(method):
             ["u"],
             coordinates="axisymmetric",
             method=method,
-            stress_update="neo-Hookean",
+            strain_energy="neo-Hookean",
         )
         p.add_boundary_condition(
             "pressure",
             "inner",
-            displacements=["u"],
-            pressure=pressure,
+            displacement=["u"],
+            value=pressure,
             deformation_gradient_property="deformation_gradient",
         )
         p.solve()
@@ -243,14 +244,14 @@ def test_the_axisymmetric_formulation_inflates_the_same_tube(method):
         ["ur", "uz"],
         coordinates="axisymmetric",
         method=method,
-        stress_update="neo-Hookean",
+        strain_energy="neo-Hookean",
     )
     p.add_boundary_condition("Dirichlet", ["top", "bottom"], variable="uz", value=0.0)
     p.add_boundary_condition(
         "pressure",
         "left",
-        displacements=["ur", "uz"],
-        pressure=pressure,
+        displacement=["ur", "uz"],
+        value=pressure,
         deformation_gradient_property="deformation_gradient",
     )
     p.solve()
@@ -267,7 +268,7 @@ def test_the_neo_hookean_elastic_strain_is_the_green_Lagrange_strain_of_the_stre
     pytest.importorskip("scipy")
     mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 2, 2, 2)
     p = _stress_problem(
-        mesh, "finite_strain_stress", ["ux", "uy", "uz"], stress_update="neo-Hookean"
+        mesh, "finite_strain_stress", ["ux", "uy", "uz"], strain_energy="neo-Hookean"
     )
     for v, side in (("ux", "left"), ("uy", "bottom"), ("uz", "back")):
         p.add_boundary_condition("Dirichlet", side, variable=v, value=0.0)
@@ -326,13 +327,13 @@ def test_an_energy_given_as_a_formula_gives_the_stress_of_its_closed_form(law, e
     names = ["ux", "uy", "uz"]
     stresses = []
     for update in (
-        {"stress_update": law},
-        {"stress_update": "strain_energy", "strain_energy": energy},
+        {"strain_energy": law},
+        {"strain_energy": energy},
     ):
         mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 2, 2, 2)
         p = _stress_problem(mesh, "finite_strain_stress", names, **update)
         _distort(p, names)
-        stresses.append(numpy.asarray(p.property_at_centroids("first_piola_kirchhoff_stress")))
+        stresses.append(numpy.asarray(p.property_at_centroids("first_Piola_Kirchhoff_stress")))
     closed, formula = stresses
     assert abs(closed).max() > 1e-2 * E
     assert abs(formula - closed).max() < 1e-10 * abs(closed).max()
@@ -346,20 +347,20 @@ def test_a_plane_stress_strip_of_Saint_Venant_Kirchhoff_thins_by_the_closed_form
     axial_strain = (stretch**2 - 1) / 2
     lateral = numpy.sqrt(1 - Lame_lambda * axial_strain / (Lame_lambda + shear_modulus))
     mesh = dualmesh.generate_rectangle_mesh(0, 2, 0, 1, 4, 2)
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     body = problem.add_physics(
         "solid_mechanics",
         formulation="plane_stress",
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        elasticity="Saint_Venant_Kirchhoff",
+        Young_modulus=E,
+        Poisson_ratio=nu,
+        strain_energy="Saint_Venant_Kirchhoff",
     )
-    body.add_boundary_condition("disp_x = 0", boundary="left")
-    body.add_boundary_condition("disp_y = 0", boundary="bottom")
-    body.add_boundary_condition(f"disp_x = {2 * (stretch - 1)!r}", boundary="right")
+    body.add_boundary_condition("displacement_x = 0", boundary="left")
+    body.add_boundary_condition("displacement_y = 0", boundary="bottom")
+    body.add_boundary_condition(f"displacement_x = {2 * (stretch - 1)!r}", boundary="right")
     problem.solve(report="none")
     y = numpy.asarray(problem.node_coordinates())[:, 1]
-    assert problem.values("disp_y") == pytest.approx((lateral - 1) * y, rel=1e-8, abs=1e-12)
+    assert problem.values("displacement_y") == pytest.approx((lateral - 1) * y, rel=1e-8, abs=1e-12)
     thickness = numpy.asarray(problem.property_at_centroids("deformation_gradient"))[:, 8]
     assert thickness == pytest.approx(lateral, rel=1e-8)
 
@@ -378,32 +379,31 @@ def test_the_Jacobian_of_an_energy_given_as_a_formula_is_exact(formulation):
     else:
         mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 2, 2, 2)
         names = ["ux", "uy", "uz"]
-    p = dualmesh.Problem(mesh)
+    p = dualmesh.engine.Problem(mesh)
     for name in names:
         p.add_variable(name)
     p.add_property(
         "finite_strain_stress",
-        displacements=names,
+        displacement=names,
         formulation=formulation,
-        youngs_modulus=E,
-        poissons_ratio=nu,
-        stress_update="strain_energy",
+        Young_modulus=E,
+        Poisson_ratio=nu,
         strain_energy=stiffening_energy,
     )
     for name in names:
         p.add_kernel(
             "stress_divergence",
             variable=name,
-            displacements=names,
-            stress_property="first_piola_kirchhoff_stress",
+            displacement=names,
+            stress_property="first_Piola_Kirchhoff_stress",
         )
     p.add_boundary_condition("Dirichlet", "left", variable="ux", value=0.0)
     p.add_boundary_condition("Dirichlet", "bottom", variable="uy", value=0.0)
     p.add_boundary_condition(
         "pressure",
         "right",
-        displacements=names,
-        pressure=0.01 * E,
+        displacement=names,
+        value=0.01 * E,
         deformation_gradient_property="deformation_gradient",
     )
     _distort(p, names)

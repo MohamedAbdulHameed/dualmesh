@@ -15,24 +15,24 @@ from ..base import label
 def global_stiffness(solid):
     """The 6 x 6 stiffness in the global axes of an orthotropic or anisotropic continuum."""
     where = label(solid.type_name, solid.name)
-    if solid.stiffness is not None:
+    if solid.elastic_stiffness is not None:
         if (
-            solid.youngs_modulus is not None
-            or solid.poissons_ratio is not None
+            solid.Young_modulus is not None
+            or solid.Poisson_ratio is not None
             or solid.shear_modulus is not None
         ):
-            raise InputError(f"{where}: give the stiffness or the moduli, not both.")
-        local = numpy.asarray(solid.stiffness, dtype=float)
+            raise InputError(f"{where}: give the elastic_stiffness or the moduli, not both.")
+        local = numpy.asarray(solid.elastic_stiffness, dtype=float)
         if local.shape != (6, 6):
-            raise InputError(f"{where}: the stiffness is a 6 x 6 matrix.")
+            raise InputError(f"{where}: the elastic_stiffness is a 6 x 6 matrix.")
     else:
         try:
-            E = [float(v) for v in solid.youngs_modulus]
-            nu = [float(v) for v in solid.poissons_ratio]
+            E = [float(v) for v in solid.Young_modulus]
+            nu = [float(v) for v in solid.Poisson_ratio]
             G = [float(v) for v in solid.shear_modulus]
         except TypeError:
             raise InputError(
-                f"{where}: an orthotropic material takes three numbers each: youngs_modulus (E1, E2, E3), poissons_ratio (nu12, nu13, nu23) and shear_modulus (G12, G13, G23)."
+                f"{where}: an orthotropic material takes three numbers each: Young_modulus (E1, E2, E3), Poisson_ratio (nu12, nu13, nu23) and shear_modulus (G12, G13, G23)."
             ) from None
         if not (len(E) == len(nu) == len(G) == 3) or min(E + G) <= 0.0:
             raise InputError(
@@ -99,7 +99,7 @@ def hill_matrix(solid, coefficients):
     where = label(solid.type_name, solid.name)
     values = [float(v) for v in coefficients]
     if len(values) != 6:
-        raise InputError(f"{where}: hill takes six coefficients F, G, H, L, M, N.")
+        raise InputError(f"{where}: Hill_coefficients takes six coefficients F, G, H, L, M, N.")
     F, G, H, L, M_, N = values
     P = numpy.array(
         [

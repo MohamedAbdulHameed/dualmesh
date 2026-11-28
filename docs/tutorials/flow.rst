@@ -5,7 +5,7 @@ In this tutorial, you solve the flow in a lid-driven square cavity at a
 Reynolds number of 1000 with the penalty formulation, and you compare the
 velocity on the vertical centreline with the dual mesh control domain method
 (DMCDM) solution of Example 9.8.4 of [Reddy2024]_, with the input
-:class:`dualmesh.problem`.
+:class:`dualmesh.Problem`.
 
 The equations
 -------------
@@ -48,8 +48,8 @@ The script is ``examples/lid_driven_cavity.py``.
 
    .. literalinclude:: ../../examples/lid_driven_cavity.py
       :language: python
-      :start-at: flow = dualmesh.problem(
-      :end-at: method="DMCDM",
+      :start-at: flow = dualmesh.Problem(
+      :end-at: flow.method("DMCDM")
       :dedent: 4
 
    The ``grading`` of each axis is the ratio of the length of each cell to
@@ -89,7 +89,7 @@ The script is ``examples/lid_driven_cavity.py``.
 
    .. literalinclude:: ../../examples/lid_driven_cavity.py
       :language: python
-      :start-at: flow.postprocessor(
+      :start-at: flow.postprocessors(
       :end-at: flow.output(
       :dedent: 4
 

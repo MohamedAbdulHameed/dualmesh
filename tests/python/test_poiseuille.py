@@ -16,27 +16,26 @@ from __future__ import annotations
 import dualmesh
 import numpy
 import pytest
+from helpers import rectangle_mesh
 
 
 def poiseuille(method, n, element_type, density=0.0):
     """The largest nodal errors of u, v and p on n cells across."""
-    mesh = dualmesh.generate_rectangle_mesh(0, 4, 0, 1, 4 * n, n, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method=method)
-    flow = problem.add_physics(
-        "fluid_dynamics",
-        density=density,
-        dynamic_viscosity=1.0,
-        formulation="equal_order",
-        viscous_form="laplacian",
+    channel = dualmesh.Problem(
+        {"mesh": rectangle_mesh((4.0, 1.0), (4 * n, n), element_type), "method": method}
     )
-    flow.add_boundary_condition(["velocity_x = 4*y*(1 - y)", "velocity_y = 0"], boundary="left")
-    flow.add_boundary_condition(["velocity_x = 0", "velocity_y = 0"], boundary=["top", "bottom"])
-    problem.solve(report="none")
-    x = problem.node_coordinates()
+    channel.physics("fluid_dynamics", formulation="equal_order", viscous_form="laplacian")
+    channel.properties(density=f"{density} kg/m^3", dynamic_viscosity="1 Pa*s")
+    channel.boundary_conditions("left", velocity_x="4*y*(1 - y)", velocity_y="0 m/s")
+    for wall in ("top", "bottom"):
+        channel.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+    solution = channel.solve(report="none")
+    x = solution.coordinates("velocity")
+    velocity = solution.field("velocity")
     return (
-        numpy.abs(problem.values("velocity_x") - 4 * x[:, 1] * (1 - x[:, 1])).max(),
-        numpy.abs(problem.values("velocity_y")).max(),
-        numpy.abs(problem.values("pressure") - 8 * (4 - x[:, 0])).max(),
+        numpy.abs(velocity[:, 0] - 4 * x[:, 1] * (1 - x[:, 1])).max(),
+        numpy.abs(velocity[:, 1]).max(),
+        numpy.abs(solution.field("pressure")[:, 0] - 8 * (4 - x[:, 0])).max(),
     )
 
 

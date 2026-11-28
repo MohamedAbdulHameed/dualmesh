@@ -43,7 +43,7 @@ default_out = here.parents[2] / "docs" / "_static" / "figures" / "fluids"
 def solve(mesh, method, formulation="equal_order"):
     import dualmesh
 
-    problem = dualmesh.Problem(mesh, method=method.upper())
+    problem = dualmesh.engine.Problem(mesh, method=method.upper())
     flow = problem.add_physics(
         "fluid_dynamics",
         density=1.0,

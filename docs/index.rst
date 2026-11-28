@@ -17,8 +17,8 @@ Units (SI).  You give the input in one of two equivalent forms:
 
 * a YAML or TOML case file, which the command ``dualmesh run case.yaml``
   solves.
-* Python calls on :class:`dualmesh.problem`, which build the same input and
-  solve it with :meth:`~dualmesh.problem.solve`.
+* Python calls on :class:`dualmesh.Problem`, which build the same input and
+  solve it with :meth:`~dualmesh.Problem.solve`.
 
 The input refuses a misspelled key with the nearest valid name, a property
 that no physics reads, and a missing property that a physics needs.
@@ -27,9 +27,9 @@ defines each part of the input.
 
 An equation that no built-in physics provides is a model of your own in the
 ``models`` section of the input, as :doc:`tutorials/user_model` shows.  The
-object level, :class:`dualmesh.Problem` with its kernels, property objects and
-boundary conditions, builds a problem term by term (see
-:doc:`user_guide/problem_setup`).
+input lowers onto the developer layer, :class:`dualmesh.engine.Problem` with
+its kernels, property objects and boundary conditions, which builds a problem
+term by term (see :doc:`user_guide/problem_setup`).
 
 The two methods
 ---------------

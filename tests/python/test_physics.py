@@ -15,11 +15,14 @@ from dualmesh._core import InputError
 from helpers import unit_square
 
 
-def largest_difference(a, b, variables):
+def largest_difference(objects, solution, variables):
+    """The largest difference of the fields of the input from those of the objects of the
+    engine, relative to the largest value of the objects."""
     return max(
-        float(numpy.max(numpy.abs(numpy.asarray(a.values(v)) - numpy.asarray(b.values(v)))))
-        / max(float(numpy.max(numpy.abs(a.values(v)))), 1e-300)
-        for v in variables
+        float(numpy.max(numpy.abs(numpy.asarray(objects.values(v)) - solution.field(f)[:, k])))
+        / max(float(numpy.max(numpy.abs(objects.values(v)))), 1e-300)
+        for f, components in variables.items()
+        for k, v in enumerate(components)
     )
 
 
@@ -31,10 +34,10 @@ def bus_bar_mesh():
 
 
 def test_heat_conduction_equals_the_objects_and_reproduces_Reddy():
-    objects = dualmesh.Problem(bus_bar_mesh(), method="dmcdm")
+    objects = dualmesh.engine.Problem(bus_bar_mesh(), method="dmcdm")
     objects.add_variable("temperature")
     objects.add_kernel("diffusion", variable="temperature", diffusivity=20.0)
-    objects.add_kernel("body_force", variable="temperature", value=1.0e6)
+    objects.add_kernel("body_force", variable="temperature", source=1.0e6)
     objects.add_boundary_condition("Dirichlet", "left", variable="temperature", value=40.0)
     objects.add_boundary_condition("Dirichlet", "right", variable="temperature", value=10.0)
     objects.add_boundary_condition(
@@ -42,18 +45,23 @@ def test_heat_conduction_equals_the_objects_and_reproduces_Reddy():
     )
     objects.solve()
 
-    physics = dualmesh.Problem(bus_bar_mesh(), method="dmcdm")
-    # The objects start at 0, so the physics does too, for the same iterates.
-    heat = physics.add_physics(
-        "heat_conduction", thermal_conductivity=20.0, heat_source=1.0e6, initial_condition=0.0
+    bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["0.1 m", "0.05 m"], "cells": [10, 5]}}})
+    bar.method("DMCDM")
+    bar.physics("heat_conduction")
+    bar.properties(thermal_conductivity="20 W/(m*K)", volumetric_heat_source="1 MW/m^3")
+    # The objects start at 0, so the input does too, for the same iterates.
+    bar.initial_conditions(temperature="0 K")
+    bar.boundary_conditions("left", temperature="40 K")
+    bar.boundary_conditions("right", temperature="10 K")
+    bar.boundary_conditions(
+        "top",
+        convection={"heat_transfer_coefficient": "75 W/(m^2*K)", "ambient_temperature": "0 K"},
     )
-    heat.add_boundary_condition("temperature = 40", boundary="left")
-    heat.add_boundary_condition("temperature = 10", boundary="right")
-    heat.add_boundary_condition("heat_flux = 75*(temperature - 0)", boundary="top")
-    physics.solve()
-    assert largest_difference(objects, physics, ["temperature"]) == 0.0
+    bar.postprocessors("middle_of_bottom", value="temperature", point=["0.05 m", "0 m"])
+    solution = bar.solve()
+    assert largest_difference(objects, solution, {"temperature": ["temperature"]}) == 0.0
     # Reddy, Table 5.4.3
-    assert physics.sample("temperature", [[0.05, 0.0]])[0] == pytest.approx(83.142, abs=5e-3)
+    assert solution.postprocessor("middle_of_bottom")[-1] == pytest.approx(83.142, abs=5e-3)
 
 
 # ---- solid mechanics -------------------------------------------------------------
@@ -72,40 +80,48 @@ def beam_mesh():
 
 
 def test_solid_mechanics_equals_the_objects_and_splits_the_force():
-    objects = dualmesh.Problem(beam_mesh(), method="fem")
-    for name in ("disp_x", "disp_y", "disp_z"):
+    objects = dualmesh.engine.Problem(beam_mesh(), method="fem")
+    for name in ("displacement_x", "displacement_y", "displacement_z"):
         objects.add_variable(name)
     objects.add_property(
         "small_strain_stress",
-        displacements=["disp_x", "disp_y", "disp_z"],
+        displacement=["displacement_x", "displacement_y", "displacement_z"],
         formulation="three_dimensional",
-        youngs_modulus=200.0e9,
-        poissons_ratio=0.3,
+        Young_modulus=200.0e9,
+        Poisson_ratio=0.3,
     )
-    for name in ("disp_x", "disp_y", "disp_z"):
+    for name in ("displacement_x", "displacement_y", "displacement_z"):
         objects.add_kernel(
-            "stress_divergence", variable=name, displacements=["disp_x", "disp_y", "disp_z"]
+            "stress_divergence",
+            variable=name,
+            displacement=["displacement_x", "displacement_y", "displacement_z"],
         )
     objects.add_boundary_condition(
-        "Dirichlet", "left", variable=["disp_x", "disp_y", "disp_z"], value=0.0
+        "Dirichlet",
+        "left",
+        variable=["displacement_x", "displacement_y", "displacement_z"],
+        value=0.0,
     )
-    objects.add_boundary_condition("traction", "right", variable="disp_y", total_force=-50.0)
-    objects.add_boundary_condition("traction", "right", variable="disp_z", total_force=20.0)
+    objects.add_boundary_condition(
+        "traction", "right", variable="displacement_y", total_force=-50.0
+    )
+    objects.add_boundary_condition("traction", "right", variable="displacement_z", total_force=20.0)
     objects.solve()
 
-    physics = dualmesh.Problem(beam_mesh(), method="fem")
-    solid = physics.add_physics(
-        "solid_mechanics",
-        youngs_modulus=200.0e9,
-        poissons_ratio=0.3,
+    beam = dualmesh.Problem(
+        {"mesh": {"box": {"size": ["1 m", "0.2 m", "0.1 m"], "cells": [10, 2, 2]}}, "method": "FEM"}
     )
-    solid.add_boundary_condition("fixed", boundary="left")
-    solid.add_boundary_condition("total_force = [0, -50, 20]", boundary="right")
-    physics.solve()
-    assert largest_difference(objects, physics, ["disp_x", "disp_y", "disp_z"]) < 1e-10
+    beam.physics("solid_mechanics")
+    beam.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
+    beam.boundary_conditions("left", fixed=True)
+    beam.boundary_conditions("right", total_force=["0 N", "-50 N", "20 N"])
+    beam.postprocessors("support", flow="traction", boundary="left")
+    solution = beam.solve()
+    displacement = {"displacement": ["displacement_x", "displacement_y", "displacement_z"]}
+    assert largest_difference(objects, solution, displacement) < 1e-10
     # The reaction balances the applied force.
-    assert -physics.boundary_flux("disp_y", "left") == pytest.approx(50.0, rel=1e-8)
-    assert -physics.boundary_flux("disp_z", "left") == pytest.approx(-20.0, rel=1e-8)
+    assert solution.postprocessor("support_y")[-1] == pytest.approx(50.0, rel=1e-8)
+    assert solution.postprocessor("support_z")[-1] == pytest.approx(-20.0, rel=1e-8)
 
 
 # Timoshenko and Goodier, Theory of Elasticity, 3rd ed. (1970), Art. 150: a long
@@ -121,7 +137,11 @@ def hoop_stress(r):
     )
 
 
-def cylinder(symmetry: bool):
+def test_thermal_expansion_reproduces_the_thermal_stress_of_a_hollow_cylinder(tmp_path):
+    """A quarter of the cylinder of quadratic cells, held normal to its straight sides, whose
+    stress the input gives at the centroid of each cell."""
+    from helpers import on_mesh
+
     mesh = dualmesh.generate_annulus_mesh(
         inner_radius=inner,
         outer_radius=outer,
@@ -129,44 +149,43 @@ def cylinder(symmetry: bool):
         num_angular_elements=16,
         element_type="Quad9",
     )
-    problem = dualmesh.Problem(mesh, method="fem")
-    heat = problem.add_physics("heat_conduction", thermal_conductivity=50.0)
-    heat.add_boundary_condition("temperature = T_inner", boundary="inner", T_inner=t_inner)
-    heat.add_boundary_condition("temperature = 0", boundary="outer")
-    solid = problem.add_physics(
-        "solid_mechanics",
-        formulation="plane_strain",
-        youngs_modulus=modulus,
-        poissons_ratio=Poisson_ratio,
-    )
-    if symmetry:
-        solid.add_boundary_condition("symmetry", boundary="start")
-        solid.add_boundary_condition("symmetry", boundary="end")
-    else:
-        solid.add_boundary_condition("disp_y = 0", boundary="start")
-        solid.add_boundary_condition("disp_x = 0", boundary="end")
-    problem.add_coupling(
-        "thermal_expansion",
-        heat_conduction=heat,
-        solid_mechanics=solid,
-        linear_expansion_coefficient=expansion,
-        stress_free_temperature=0.0,
-    )
-    problem.solve()
-    return problem
-
-
-def test_thermal_expansion_reproduces_the_thermal_stress_of_a_hollow_cylinder():
-    problem = cylinder(symmetry=False)
-    mesh = problem.mesh
-    stress = problem.property_at_centroids("stress")
     centroids = numpy.array([mesh.element_centroid(e) for e in range(mesh.num_elements)])
+    cylinder = on_mesh(mesh, tmp_path / "cylinder.msh")
+    cylinder.method("FEM")
+    cylinder.physics("heat_conduction")
+    cylinder.physics("solid_mechanics", formulation="plane_strain")
+    cylinder.properties(
+        thermal_conductivity="50 W/(m*K)",
+        Young_modulus=f"{modulus} Pa",
+        Poisson_ratio=Poisson_ratio,
+        linear_expansion_coefficient=f"{expansion} 1/K",
+        stress_free_temperature="0 K",
+    )
+    cylinder.boundary_conditions("inner", temperature=f"{t_inner} K")
+    cylinder.boundary_conditions("outer", temperature="0 K")
+    cylinder.boundary_conditions("start", displacement_y="0 m")
+    cylinder.boundary_conditions("end", displacement_x="0 m")
+    for cell, (x, y, _) in enumerate(centroids):
+        for component in ("xx", "yy", "xy"):
+            cylinder.postprocessors(
+                f"stress_{component}_{cell}", value=f"stress_{component}", point=[x, y]
+            )
+    solution = cylinder.solve(report="none")
+    stress = {
+        component: numpy.array(
+            [
+                solution.postprocessor(f"stress_{component}_{cell}")[-1]
+                for cell in range(len(centroids))
+            ]
+        )
+        for component in ("xx", "yy", "xy")
+    }
     r = numpy.hypot(centroids[:, 0], centroids[:, 1])
     theta = numpy.arctan2(centroids[:, 1], centroids[:, 0])
     hoop = (
-        stress[:, 0] * numpy.sin(theta) ** 2
-        + stress[:, 1] * numpy.cos(theta) ** 2
-        - 2.0 * stress[:, 5] * numpy.sin(theta) * numpy.cos(theta)
+        stress["xx"] * numpy.sin(theta) ** 2
+        + stress["yy"] * numpy.cos(theta) ** 2
+        - 2.0 * stress["xy"] * numpy.sin(theta) * numpy.cos(theta)
     )
     exact = numpy.array([hoop_stress(x) for x in r])
     assert numpy.max(numpy.abs(hoop - exact)) < 5e-3 * numpy.max(numpy.abs(exact))
@@ -181,12 +200,12 @@ def test_symmetry_condition_refuses_an_inclined_side_set():
         start_angle=10.0,
         end_angle=80.0,
     )
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="plane_stress",
-        youngs_modulus=1.0,
-        poissons_ratio=0.3,
+        Young_modulus=1.0,
+        Poisson_ratio=0.3,
     )
     with pytest.raises(ValueError, match="plane normal to a coordinate axis"):
         solid.add_boundary_condition("symmetry", boundary="start")
@@ -206,7 +225,7 @@ def test_symmetry_condition_refuses_an_inclined_side_set():
     ],
 )
 def test_definitions_of_the_general_form_are_checked(definitions, message):
-    problem = dualmesh.Problem(unit_square(8), method="fem")
+    problem = dualmesh.engine.Problem(unit_square(8), method="fem")
     with pytest.raises(InputError, match=message):
         problem.add_physics(
             "general_form_PDE",
@@ -219,7 +238,7 @@ def test_definitions_of_the_general_form_are_checked(definitions, message):
 
 
 def test_an_unused_definition_is_refused():
-    problem = dualmesh.Problem(unit_square(8), method="fem")
+    problem = dualmesh.engine.Problem(unit_square(8), method="fem")
     PDE = problem.add_physics(
         "general_form_PDE", variables="u", equations="-laplacian(u) = 1", h=2.0
     )
@@ -237,7 +256,7 @@ def test_an_unused_definition_is_refused():
     ],
 )
 def test_boundary_conditions_as_text_are_checked(condition, message):
-    problem = dualmesh.Problem(unit_square(8), method="fem")
+    problem = dualmesh.engine.Problem(unit_square(8), method="fem")
     PDE = problem.add_physics(
         "general_form_PDE", variables="u", k=2.0, equations="-div(k*grad(u)) = 1"
     )
@@ -269,7 +288,7 @@ def test_a_coupled_system_in_general_form_converges():
 
 
 def test_misuse_is_answered_with_what_to_do():
-    problem = dualmesh.Problem(bus_bar_mesh())
+    problem = dualmesh.engine.Problem(bus_bar_mesh())
     with pytest.raises(ValueError, match="Did you mean 'heat_conduction'"):
         problem.add_physics("heat_conductoin")
     with pytest.raises(ValueError, match="Did you mean 'thermal_conductivity'"):
@@ -294,8 +313,8 @@ def test_misuse_is_answered_with_what_to_do():
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="plane_stress",
-        youngs_modulus=1.0,
-        poissons_ratio=0.3,
+        Young_modulus=1.0,
+        Poisson_ratio=0.3,
     )
     with pytest.raises(ValueError, match="has 2 heat_conduction physics"):
         problem.add_coupling(
@@ -325,24 +344,24 @@ def test_misuse_is_answered_with_what_to_do():
     with pytest.raises(ValueError, match="write the condition as text"):
         solid.add_boundary_condition("traction", "right", traction=[1.0, 0.0])
     with pytest.raises(ValueError, match="between -1 and 0.5"):
-        dualmesh.Problem(bus_bar_mesh()).add_physics(
-            "solid_mechanics", formulation="plane_stress", youngs_modulus=1.0, poissons_ratio=0.5
+        dualmesh.engine.Problem(bus_bar_mesh()).add_physics(
+            "solid_mechanics", formulation="plane_stress", Young_modulus=1.0, Poisson_ratio=0.5
         )
     with pytest.raises(ValueError, match="Taylor-Hood element needs the finite element method"):
-        dualmesh.Problem(bus_bar_mesh(), method="DMCDM").add_physics(
+        dualmesh.engine.Problem(bus_bar_mesh(), method="DMCDM").add_physics(
             "fluid_dynamics", formulation="Taylor-Hood"
         )
 
 
 def test_couplings_are_added_before_the_solve():
-    problem = dualmesh.Problem(bus_bar_mesh(), method="fem")
+    problem = dualmesh.engine.Problem(bus_bar_mesh(), method="fem")
     heat = problem.add_physics("heat_conduction", thermal_conductivity=1.0)
     heat.add_boundary_condition("temperature = 1", boundary="left")
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="plane_strain",
-        youngs_modulus=1.0,
-        poissons_ratio=0.3,
+        Young_modulus=1.0,
+        Poisson_ratio=0.3,
     )
     solid.add_boundary_condition("fixed", boundary="left")
     problem.solve()
@@ -361,24 +380,24 @@ def test_a_traction_that_depends_on_the_displacement_has_an_exact_Jacobian():
     # pull: the support carries load, and the Jacobian is exact.
     from test_Jacobian import compare, finite_difference_Jacobian
 
-    problem = dualmesh.Problem(unit_square(4), method="fem")
+    problem = dualmesh.engine.Problem(unit_square(4), method="fem")
     solid = problem.add_physics(
-        "solid_mechanics", formulation="plane_stress", youngs_modulus=200.0, poissons_ratio=0.3
+        "solid_mechanics", formulation="plane_stress", Young_modulus=200.0, Poisson_ratio=0.3
     )
     solid.add_boundary_condition("fixed", boundary="left")
     solid.add_boundary_condition(
-        "traction = [1 - k_s*disp_x, -k_s*disp_y]", boundary="right", k_s=50.0
+        "traction = [1 - k_s*displacement_x, -k_s*displacement_y]", boundary="right", k_s=50.0
     )
     problem.solve()
-    free = dualmesh.Problem(unit_square(4), method="fem")
+    free = dualmesh.engine.Problem(unit_square(4), method="fem")
     unsupported = free.add_physics(
-        "solid_mechanics", formulation="plane_stress", youngs_modulus=200.0, poissons_ratio=0.3
+        "solid_mechanics", formulation="plane_stress", Young_modulus=200.0, Poisson_ratio=0.3
     )
     unsupported.add_boundary_condition("fixed", boundary="left")
     unsupported.add_boundary_condition("traction = [1, 0]", boundary="right")
     free.solve()
-    supported = problem.sample("disp_x", [[1.0, 0.5]])[0]
-    assert 0.0 < supported < free.sample("disp_x", [[1.0, 0.5]])[0]
+    supported = problem.sample("displacement_x", [[1.0, 0.5]])[0]
+    assert 0.0 < supported < free.sample("displacement_x", [[1.0, 0.5]])[0]
     _, Jacobian = problem.linear_system()
     assert compare(Jacobian.toarray(), finite_difference_Jacobian(problem)) < 1e-7
 
@@ -399,7 +418,7 @@ def test_a_physics_type_registered_twice_is_refused():
 def test_a_mapping_of_names_takes_a_number_for_each_name(value, written):
     """A mapping such as the properties of a constant property object holds numbers: a text, a
     boolean or a list is refused with the value."""
-    problem = dualmesh.Problem(dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2))
+    problem = dualmesh.engine.Problem(dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2))
     message = "A mapping of names takes a number for each name, not " + re.escape(f"'{written}'")
     with pytest.raises(InputError, match=message):
         problem.add_property("constant", properties={"thermal_conductivity": value})
@@ -410,4 +429,4 @@ def test_a_coordinate_system_has_one_name(coordinates):
     """The coordinate systems are cartesian, axisymmetric and spherical, with no other names."""
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2)
     with pytest.raises(InputError, match=f"Unknown coordinate system '{coordinates}'"):
-        dualmesh.Problem(mesh, coordinates=coordinates)
+        dualmesh.engine.Problem(mesh, coordinate_system=coordinates)

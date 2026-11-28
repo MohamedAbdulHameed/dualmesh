@@ -19,8 +19,8 @@ published_excess_temperatures = [300.00, 257.62, 225.59, 202.64, 187.83, 180.57]
 
 
 def fin(cells=5):
-    cooling_fin = dualmesh.problem(
-        mesh={"segment": {"length": "50 mm", "cells": cells}}, method="DMCDM"
+    cooling_fin = dualmesh.Problem(
+        {"mesh": {"segment": {"length": "50 mm", "cells": cells}}, "method": "DMCDM"}
     )
     cooling_fin.physics("heat_conduction")
     cooling_fin.properties(

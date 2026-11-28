@@ -7,15 +7,15 @@ dualmesh parallelises on two levels, and they compose.
 thread keeps its own scratch space and its own list of matrix entries, and the
 only shared write is an atomic update of the residual, so no locks are taken in
 the inner loop.  Nothing needs to be set up: call
-:meth:`dualmesh.Problem.set_num_threads` (or leave it alone, in which case the
+:meth:`dualmesh.engine.Problem.set_num_threads` (or leave it alone, in which case the
 ``OMP_NUM_THREADS`` environment variable decides) and the assembly is threaded.
 The number actually used is reported by
-:meth:`dualmesh.Problem.effective_threads`, which returns 1 when the extension
+:meth:`dualmesh.engine.Problem.effective_threads`, which returns 1 when the extension
 was built without OpenMP, when the mesh is too small for threading to pay for
 itself, or when any object of the problem is written in Python, because calling
 back into the interpreter requires the global interpreter lock.
 
-**Processes (distributed memory).** A :class:`dualmesh.Problem` that runs on
+**Processes (distributed memory).** A :class:`dualmesh.engine.Problem` that runs on
 more than one MPI process splits the elements of the mesh among the ranks.  Each
 rank holds the sub-mesh of its own elements, defines exactly the same variables,
 kernels, materials and boundary conditions on it as a serial run would, and
@@ -33,7 +33,7 @@ Run a distributed script with ``mpirun``::
 Both levels can be used at once, for example four ranks of four threads each on
 a sixteen-core node.
 
-``dualmesh.Problem(mesh, distributed=True)`` takes the distributed
+``dualmesh.engine.Problem(mesh, distributed=True)`` takes the distributed
 path on one process as well, where it gives the serial answer, which is how
 the test suite checks the distributed code without a parallel job.
 """

@@ -417,7 +417,7 @@ the whole element is cheaper (below).  The names are case-sensitive.
     an affine element: two points per direction on a linear mesh and three on a
     mesh that contains any quadratic element.
 
-The parameter ``reduced_integration`` evaluates the field and its gradient at
+The parameter ``integration = "reduced"`` evaluates the field and its gradient at
 the element centroid while the rule that ``quadrature`` names integrates the
 term.  This selective reduced integration removes the locking of the transverse
 shear terms of beams and plates and of the penalty term of an incompressible

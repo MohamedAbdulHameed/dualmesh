@@ -2,7 +2,7 @@ Plane elasticity
 ================
 
 In this tutorial, you solve two problems of linear elasticity in plane
-stress with the input :class:`dualmesh.problem`: a bar pulled by a traction,
+stress with the input :class:`dualmesh.Problem`: a bar pulled by a traction,
 and a plate with a circular hole.  You check the first against its exact
 displacement and the second against the stress of a hole in an infinite
 plate.
@@ -54,7 +54,7 @@ and ``test_the_stress_at_a_point_of_a_pulled_bar_is_the_applied_traction`` in
 
       import dualmesh
 
-      bar = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "0.5 m"], "cells": [8, 2]}})
+      bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "0.5 m"], "cells": [8, 2]}}})
       bar.physics("solid_mechanics", formulation="plane_stress")
       bar.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
 
@@ -76,8 +76,8 @@ and ``test_the_stress_at_a_point_of_a_pulled_bar_is_the_applied_traction`` in
 
    .. code-block:: python
 
-      bar.postprocessor("axial", point_value="stress_xx", point=["0.7 m", "0.3 m"])
-      bar.postprocessor("lateral", point_value="stress_yy", point=["1.3 m", "0.1 m"])
+      bar.postprocessors("axial", value="stress_xx", point=["0.7 m", "0.3 m"])
+      bar.postprocessors("lateral", value="stress_yy", point=["1.3 m", "0.1 m"])
       solution = bar.solve(report="none")
 
 4. Read the displacement at the nodes:
@@ -125,7 +125,7 @@ The scripts are in ``examples/plate_with_hole``.
 
    .. literalinclude:: ../../examples/plate_with_hole/plate_with_hole.py
       :language: python
-      :start-at: quarter = dualmesh.problem(
+      :start-at: quarter = dualmesh.Problem(
       :end-at: quarter.properties(
       :dedent: 4
 
@@ -153,7 +153,7 @@ The scripts are in ``examples/plate_with_hole``.
 
    .. literalinclude:: ../../examples/plate_with_hole/plate_with_hole.py
       :language: python
-      :start-at: quarter.postprocessor("peak"
+      :start-at: quarter.postprocessors("peak"
       :end-at: quarter.output(
       :dedent: 4
 

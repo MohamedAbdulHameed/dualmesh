@@ -14,10 +14,12 @@ Two ways of getting a mesh:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 
 import numpy
 
 from . import _core
+from ._core import InputError
 
 Mesh = _core.Mesh
 
@@ -444,13 +446,17 @@ def read_mesh(
 
     faces_by_tag: dict[int, list[list[int]]] = {}
     for block_index, block in enumerate(m.cells):
-        if block.type not in _MESHIO_TO_DUALMESH:
+        # A vertex is a side of a mesh of lines, and no element of its own.
+        if block.type == "vertex":
+            element_type, element_dimension = None, 0
+        elif block.type in _MESHIO_TO_DUALMESH:
+            element_type = _MESHIO_TO_DUALMESH[block.type]
+            element_dimension = _core.element_dimension(element_type)
+        else:
             continue
-        element_type = _MESHIO_TO_DUALMESH[block.type]
         tags = None
         if tag_arrays is not None and block_index < len(tag_arrays):
             tags = numpy.asarray(tag_arrays[block_index]).ravel()
-        element_dimension = _core.element_dimension(element_type)
         if element_dimension == dim:
             for row_index, row in enumerate(block.data):
                 block_id = int(tags[row_index]) if tags is not None else 0
@@ -490,24 +496,93 @@ def read_mesh(
     return mesh
 
 
+# The cells of the sides of a mesh of each dimension, by their number of nodes.
+_SIDE_TYPES = {
+    1: {1: "vertex"},
+    2: {2: "line", 3: "line3"},
+    3: {3: "triangle", 4: "quad", 6: "triangle6", 8: "quad8", 9: "quad9"},
+}
+# The format whose files keep the physical groups of Gmsh with their names, which read_mesh reads
+# back: Gmsh 2.2.  meshio writes no names into a VTK file, and the Gmsh 4.1 writer of meshio takes
+# no physical groups without the entities of the geometry.
+
+
 def write_mesh(mesh: Mesh, filename: str, file_format: str | None = None, **point_data) -> None:
-    """Write a mesh (and optional nodal fields) through meshio."""
+    """Write a mesh, with optional nodal fields, through meshio, so that read_mesh gives it back:
+    its blocks, with their names, and its side sets. The blocks are the physical groups of the
+    cells (Gmsh's gmsh:physical), each side set a physical group of the cells of its sides, one
+    dimension lower, and the names of both the physical names, in a Gmsh file (.msh, format 2.2),
+    which holds the nodal fields too. A file of another format would lose part of the mesh, and a
+    node set that is not the nodes of a side set of its name has no place in the file, so both are
+    refused. The fields of a solve, for viewing, are written by its output (dualmesh.Output)."""
     import meshio
 
-    # meshio takes one cell block per element type, and one array of block ids per cell block.
-    cells: dict[str, list[list[int]]] = {}
-    blocks: dict[str, list[int]] = {}
+    if Path(filename).suffix.lower() != ".msh" or file_format not in (None, "gmsh", "gmsh22"):
+        raise InputError(
+            f"write_mesh: {filename} would lose the names of the blocks and the side sets. Write "
+            "a Gmsh file (.msh), which read_mesh reads back whole."
+        )
+    if _space_dimension(numpy.asarray(mesh.points()), mesh.dimension) != mesh.space_dimension:
+        raise InputError(
+            f"write_mesh: the mesh lies in {mesh.space_dimension} dimensions and its coordinates "
+            "span fewer, as a flat shell does, so read_mesh would read it in fewer dimensions."
+        )
+    if not mesh.sideset_names():
+        raise InputError(
+            "write_mesh: the mesh has no side sets, and read_mesh gives a mesh file without side "
+            "sets those of its bounding box, so the mesh would not come back as it is."
+        )
+    clashes = sorted(set(mesh.block_names().values()) & set(mesh.sideset_names()))
+    if clashes:
+        raise InputError(
+            f"write_mesh: '{clashes[0]}' names a block and a side set, and a mesh file gives each "
+            "name to one group."
+        )
+    sides = {name: mesh.side_nodes(mesh.sideset(name)) for name in mesh.sideset_names()}
+    for name in mesh.nodeset_names():
+        if name not in sides or set(mesh.nodeset(name)) != {
+            n for side in sides[name] for n in side
+        }:
+            raise InputError(
+                f"write_mesh: the node set '{name}' is not the nodes of a side set of its name, "
+                "and a mesh file holds side sets only, so it would be lost."
+            )
+    # One cell block per element type and group: the blocks of the mesh, then the side sets.
+    cells: list = []
+    tags: list = []
+    grouped: dict = {}
     for element_type, connectivity, block in mesh.cells():
-        kind = _DUALMESH_TO_MESHIO[element_type]
-        cells.setdefault(kind, []).append([int(i) for i in connectivity])
-        blocks.setdefault(kind, []).append(block)
+        key = (_DUALMESH_TO_MESHIO[element_type], int(block))
+        grouped.setdefault(key, []).append([int(i) for i in connectivity])
+    for (kind, block), rows in grouped.items():
+        cells.append((kind, numpy.asarray(rows, dtype=numpy.int64)))
+        tags.append(numpy.full(len(rows), block, dtype=numpy.int32))
+    side_dimension = mesh.dimension - 1
+    field_data = {
+        name: numpy.array([block, mesh.dimension]) for block, name in mesh.block_names().items()
+    }
+    for tag, (name, faces) in enumerate(sides.items(), start=1):
+        by_type: dict = {}
+        for face in faces:
+            kind = _SIDE_TYPES[mesh.dimension].get(len(face))
+            if kind is None:
+                raise InputError(
+                    f"write_mesh: a side of '{name}' has {len(face)} nodes, which no side cell "
+                    f"of a mesh of dimension {mesh.dimension} has."
+                )
+            by_type.setdefault(kind, []).append([int(n) for n in face])
+        for kind, rows in by_type.items():
+            cells.append((kind, numpy.asarray(rows, dtype=numpy.int64)))
+            tags.append(numpy.full(len(rows), tag, dtype=numpy.int32))
+        field_data[name] = numpy.array([tag, side_dimension])
     meshio_mesh = meshio.Mesh(
         points=numpy.asarray(mesh.points()),
-        cells=[(t, numpy.asarray(c, dtype=numpy.int64)) for t, c in cells.items()],
+        cells=cells,
         point_data={k: numpy.asarray(v) for k, v in point_data.items()},
-        cell_data={"block": [numpy.asarray(blocks[t], dtype=numpy.int32) for t in cells]},
+        cell_data={"gmsh:physical": tags, "gmsh:geometrical": tags},
+        field_data=field_data,
     )
-    meshio.write(filename, meshio_mesh, file_format=file_format)
+    meshio.write(filename, meshio_mesh, file_format="gmsh22", binary=False)
 
 
 def sideset_summary(mesh: Mesh) -> str:

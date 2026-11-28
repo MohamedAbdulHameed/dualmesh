@@ -24,7 +24,7 @@
 // complete value there.  Vectors kept in that state are called *consistent*.
 //
 // The linear system is one distributed PETSc matrix: every rank adds the entries of its local matrix in a global numbering of the degrees of freedom, in which each rank owns a contiguous range.
-// PETSc solves it with its Krylov methods and preconditioners: by default algebraic multigrid (hypre BoomerAMG) inside GMRES, and the parallel direct solver MUMPS when multigrid fails or the system is a saddle point problem; petsc_options chooses any other.
+// PETSc solves it with its Krylov methods and preconditioners: by default algebraic multigrid (hypre BoomerAMG) inside GMRES, and the parallel direct solver MUMPS when multigrid fails or the system is a saddle point problem; PETSc_options chooses any other.
 // Inner products count every degree of freedom once, on the rank that owns it, and are then reduced over all ranks.
 //
 // On a single rank all of this reduces to the serial algorithm, and the answer

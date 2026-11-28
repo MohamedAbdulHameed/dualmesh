@@ -17,7 +17,7 @@ length, conductivity, source, wall_temperature = 0.1, 45.0, 1.0e6, 300.0
 def heated_slab(size="0.1 m", cells=20):
     """A slab of conductivity k with a uniform heat source q, held at the temperature T0 at
     both faces: T(x) = T0 + q x (L - x) / (2 k)."""
-    slab = dualmesh.problem(mesh={"segment": {"length": size, "cells": cells}})
+    slab = dualmesh.Problem({"mesh": {"segment": {"length": size, "cells": cells}}})
     slab.physics("heat_conduction")
     slab.properties(thermal_conductivity="45 W/(m*K)", volumetric_heat_source="1 MW/m^3")
     slab.boundary_conditions("left", temperature="300 K")
@@ -48,11 +48,54 @@ def test_the_same_slab_in_millimetres_gives_the_same_temperatures():
 def test_the_same_slab_read_from_a_YAML_file_gives_the_same_temperatures(tmp_path):
     slab = heated_slab()
     slab.to_YAML(tmp_path / "slab.yaml")
-    read_back = dualmesh.problem.from_file(tmp_path / "slab.yaml")
+    read_back = dualmesh.Problem(tmp_path / "slab.yaml")
     assert read_back.to_tree() == slab.to_tree()
     assert read_back.solve(report="none").field("temperature") == pytest.approx(
         slab.solve(report="none").field("temperature"), rel=1e-12
     )
+
+
+def test_the_slab_built_call_by_call_from_nothing_is_the_slab_of_its_tree():
+    """Problem() with the calls mesh and method builds the tree that Problem(tree) takes."""
+    slab = dualmesh.Problem()
+    slab.method("FEM")
+    slab.mesh(segment={"length": "0.1 m", "cells": 20})
+    slab.physics("heat_conduction")
+    slab.properties(thermal_conductivity="45 W/(m*K)", volumetric_heat_source="1 MW/m^3")
+    slab.boundary_conditions("left", temperature="300 K")
+    slab.boundary_conditions("right", temperature="300 K")
+    tree = heated_slab().to_tree()
+    assert slab.to_tree() == {**tree, "method": "FEM"}
+    assert dualmesh.Problem(slab.to_tree()).to_tree() == slab.to_tree()
+    x = slab.solve(report="none").coordinates("temperature")[:, 0]
+    temperature = slab.solve(report="none").field("temperature")[:, 0]
+    assert temperature == pytest.approx(exact_slab_temperature(x), rel=1e-10)
+
+
+@pytest.mark.parametrize(
+    "name, call",
+    [
+        ("physics", lambda slab: slab.physics("heat_conduction")),
+        ("properties", lambda slab: slab.properties(thermal_conductivity="45 W/(m*K)")),
+        ("boundary_conditions", lambda slab: slab.boundary_conditions("left", temperature="300 K")),
+        ("postprocessors", lambda slab: slab.postprocessors("peak", maximum="temperature")),
+    ],
+)
+def test_a_call_that_reads_the_mesh_before_the_mesh_is_refused_with_its_name(name, call):
+    slab = dualmesh.Problem()
+    with pytest.raises(dualmesh.InputError, match=f"^{name}: the mesh comes first"):
+        call(slab)
+    assert slab.to_tree() == {}
+
+
+def test_a_tree_without_its_mesh_is_refused_at_its_first_section_that_reads_the_mesh():
+    with pytest.raises(dualmesh.InputError, match="^properties: the mesh comes first"):
+        dualmesh.Problem({"properties": {"thermal_conductivity": "45 W/(m*K)"}})
+
+
+def test_a_problem_from_a_value_that_is_no_tree_and_no_path_is_refused():
+    with pytest.raises(dualmesh.InputError, match="takes a tree"):
+        dualmesh.Problem(["mesh"])
 
 
 def test_a_table_of_the_input_gives_the_solution_of_its_formula(tmp_path, monkeypatch):
@@ -100,7 +143,7 @@ def test_a_slab_cooled_by_convection_has_the_heat_flow_of_its_series_resistance(
     """The heat flow through a slab of conductivity k and thickness L into a fluid at T_a with the
     coefficient h is q = (T_0 - T_a) / (L/k + 1/h), and the cooled face is at T_0 - q L/k."""
     hot, ambient, coefficient = 400.0, 300.0, 250.0
-    slab = dualmesh.problem(mesh={"segment": {"length": "0.1 m", "cells": 10}})
+    slab = dualmesh.Problem({"mesh": {"segment": {"length": "0.1 m", "cells": 10}}})
     slab.physics("heat_conduction")
     slab.properties(thermal_conductivity="45 W/(m*K)")
     slab.boundary_conditions("left", temperature="400 K")
@@ -108,7 +151,7 @@ def test_a_slab_cooled_by_convection_has_the_heat_flow_of_its_series_resistance(
         "right",
         convection={"heat_transfer_coefficient": "250 W/(m^2*K)", "ambient_temperature": "300 K"},
     )
-    slab.postprocessor("heat_to_air", boundary_flux="heat_flux", boundary="right")
+    slab.postprocessors("heat_to_air", flow="heat_flux", boundary="right")
     solution = slab.solve(report="none")
     flow = (hot - ambient) / (length / conductivity + 1.0 / coefficient)
     x = solution.coordinates("temperature")[:, 0]
@@ -122,7 +165,7 @@ def test_a_slab_cooled_by_convection_has_the_heat_flow_of_its_series_resistance(
 
 def test_a_bar_pulled_by_a_traction_stretches_by_sigma_L_over_E():
     """In plane stress a uniform traction sigma gives u_x = sigma x / E and u_y = -nu sigma y / E."""
-    bar = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "0.5 m"], "cells": [8, 2]}})
+    bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "0.5 m"], "cells": [8, 2]}}})
     bar.physics("solid_mechanics", formulation="plane_stress")
     bar.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
     bar.boundary_conditions("left", displacement_x="0 m")
@@ -145,7 +188,7 @@ def test_a_property_that_no_physics_reads_is_refused():
 
 
 def test_a_property_that_a_physics_needs_is_asked_for():
-    slab = dualmesh.problem(mesh={"segment": {"length": "1 m", "cells": 4}})
+    slab = dualmesh.Problem({"mesh": {"segment": {"length": "1 m", "cells": 4}}})
     slab.physics("heat_conduction")
     slab.boundary_conditions("left", temperature="300 K")
     with pytest.raises(
@@ -161,9 +204,9 @@ def test_a_transient_run_writes_its_fields_and_its_postprocessors_with_their_uni
     slab = heated_slab(cells=10)
     slab.properties(density="7850 kg/m^3", specific_heat_capacity="490 J/(kg*K)")
     slab.initial_conditions(temperature="300 K")
-    slab.time(end_time="40 s", initial_time_step="10 s", step_control={"by": "fixed"})
-    slab.postprocessor("peak", maximum="temperature")
-    slab.output(file="slab", interval=2, fields=["temperature"])
+    slab.time(end_time="40 s", time_step="10 s", step_control={"by": "fixed"})
+    slab.postprocessors("peak", maximum="temperature")
+    slab.output(file="slab", step_interval=2, fields=["temperature"])
     solution = slab.solve(report="none")
     assert solution.times == pytest.approx([10.0, 20.0, 30.0, 40.0])
     assert sorted(path.name for path in tmp_path.glob("slab_*.vtu")) == [
@@ -222,13 +265,13 @@ def test_a_pressure_on_every_face_compresses_a_plane_strain_block_uniformly():
     """A pressure p on the faces of a block in plane strain gives the strain
     -p (1 + nu)(1 - 2 nu)/E in both directions, the out-of-plane stress -2 nu p held by the
     plane strain."""
-    block = dualmesh.problem(mesh={"rectangle": {"size": ["1 m", "0.5 m"], "cells": [4, 2]}})
+    block = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "0.5 m"], "cells": [4, 2]}}})
     block.physics("solid_mechanics", formulation="plane_strain")
     block.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
     block.boundary_conditions("left", displacement_x="0 m")
     block.boundary_conditions("bottom", displacement_y="0 m")
-    block.boundary_conditions("right", pressure="10 MPa")
-    block.boundary_conditions("top", pressure="10 MPa")
+    block.boundary_conditions("right", surface_pressure="10 MPa")
+    block.boundary_conditions("top", surface_pressure="10 MPa")
     solution = block.solve(report="none")
     strain = -1.0e7 * (1 + 0.3) * (1 - 2 * 0.3) / 2.0e11
     x, y = solution.coordinates("displacement").T
@@ -239,14 +282,14 @@ def test_a_pressure_on_every_face_compresses_a_plane_strain_block_uniformly():
 
 def test_the_stress_at_a_point_of_a_pulled_bar_is_the_applied_traction():
     """A uniform traction of 100 MPa gives sigma_xx = 100 MPa and sigma_yy = 0 at every point."""
-    bar = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "0.5 m"], "cells": [8, 2]}})
+    bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "0.5 m"], "cells": [8, 2]}}})
     bar.physics("solid_mechanics", formulation="plane_stress")
     bar.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
     bar.boundary_conditions("left", displacement_x="0 m")
     bar.boundary_conditions("bottom", displacement_y="0 m")
     bar.boundary_conditions("right", traction=["100 MPa", "0 Pa"])
-    bar.postprocessor("axial", point_value="stress_xx", point=["0.7 m", "0.3 m"])
-    bar.postprocessor("lateral", point_value="stress_yy", point=["1.3 m", "0.1 m"])
+    bar.postprocessors("axial", value="stress_xx", point=["0.7 m", "0.3 m"])
+    bar.postprocessors("lateral", value="stress_yy", point=["1.3 m", "0.1 m"])
     solution = bar.solve(report="none")
     assert solution.postprocessor("axial")[-1] == pytest.approx(1.0e8, rel=1e-9)
     assert solution.postprocessor("lateral")[-1] == pytest.approx(0.0, abs=1e-3)
@@ -262,8 +305,8 @@ def standing_column(kinematics="small"):
     It is in uniaxial strain, so sigma_yy = -rho g (H - y) and
     u_y = -rho g (H y - y^2 / 2) / M, with M = E (1 - nu) / ((1 + nu) (1 - 2 nu)) the
     constrained modulus.  Linear elements hold u_y exactly at the nodes."""
-    column = dualmesh.problem(
-        mesh={"rectangle": {"size": ["0.5 m", f"{column_height} m"], "cells": [2, 8]}}
+    column = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["0.5 m", f"{column_height} m"], "cells": [2, 8]}}}
     )
     column.physics("solid_mechanics", formulation="plane_strain", kinematics=kinematics)
     column.properties(Young_modulus="200 GPa", Poisson_ratio=0.3, density=f"{steel_density} kg/m^3")
@@ -309,8 +352,8 @@ def test_water_at_rest_in_a_tank_carries_the_hydrostatic_pressure(method):
     is p = rho g (H - y): the pressure gradient balances the weight, with no spurious flow.  The
     round-off of that balance, of relative size eps (the machine epsilon), drives a velocity of
     eps rho g H^2 / mu, about 2e-9 m/s, which bounds the computed one."""
-    tank = dualmesh.problem(
-        mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [6, 6]}}, method=method
+    tank = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [6, 6]}}, "method": method}
     )
     tank.physics("fluid_dynamics")
     tank.properties(density="1000 kg/m^3", dynamic_viscosity="1e-3 Pa*s")
@@ -334,7 +377,7 @@ def test_gravity_on_a_problem_without_a_solid_or_a_flow_is_refused():
 
 
 def test_a_heated_flow_under_gravity_asks_for_its_expansion_coefficient():
-    cavity = dualmesh.problem(mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [4, 4]}})
+    cavity = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [4, 4]}}})
     cavity.physics("heat_conduction")
     cavity.physics("fluid_dynamics")
     cavity.properties(
@@ -358,7 +401,9 @@ def test_a_steady_flow_carries_heat_with_its_heat_capacity():
     T = T_in + q / (rho c_p U) (x - (exp(a (x - L)) - exp(-a L)) / a).  A heat capacity of 1
     in place of c_p would make the temperature rise 4182 times larger."""
     U, rho, c_p, k, q, L = 1e-6, 1000.0, 4182.0, 0.6, 10.0, 1.0
-    channel = dualmesh.problem(mesh={"rectangle": {"size": [f"{L} m", "0.1 m"], "cells": [40, 2]}})
+    channel = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": [f"{L} m", "0.1 m"], "cells": [40, 2]}}}
+    )
     channel.physics("heat_conduction")
     channel.physics("fluid_dynamics")
     channel.properties(
@@ -384,7 +429,7 @@ def test_a_heated_fluid_at_its_reference_temperature_stays_at_rest():
     """Water in a tank whose walls are all at the reference temperature T_0 takes no buoyancy:
     it stays at rest, at T_0, with the hydrostatic pressure rho g (H - y), and a velocity within
     the round-off of the tank without heat."""
-    tank = dualmesh.problem(mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [6, 6]}})
+    tank = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [6, 6]}}})
     tank.physics("heat_conduction")
     tank.physics("fluid_dynamics")
     tank.properties(
@@ -421,7 +466,9 @@ def test_air_in_a_heated_cavity_convects_heat_at_the_Nusselt_number_of_de_Vahl_D
     c_p = Pr * k / mu
     nu, alpha = mu / rho, k / (rho * c_p)
     beta = Ra * nu * alpha / (gravity_g * delta_T * L**3)
-    cavity = dualmesh.problem(mesh={"rectangle": {"size": [f"{L} m", f"{L} m"], "cells": [40, 40]}})
+    cavity = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": [f"{L} m", f"{L} m"], "cells": [40, 40]}}}
+    )
     cavity.physics("heat_conduction")
     cavity.physics("fluid_dynamics")
     cavity.properties(
@@ -437,7 +484,7 @@ def test_air_in_a_heated_cavity_convects_heat_at_the_Nusselt_number_of_de_Vahl_D
         cavity.boundary_conditions(side, velocity=["0 m/s", "0 m/s"])
     cavity.boundary_conditions("left", temperature=f"{293.15 + delta_T / 2!r} K")
     cavity.boundary_conditions("right", temperature=f"{293.15 - delta_T / 2!r} K")
-    cavity.postprocessor("hot_wall", boundary_flux="heat_flux", boundary="left")
+    cavity.postprocessors("hot_wall", flow="heat_flux", boundary="left")
     solution = cavity.solve(report="none")
     nusselt = -solution.postprocessor("hot_wall")[-1] / (k * delta_T)
     assert nusselt == pytest.approx(2.243, rel=0.02)
@@ -450,7 +497,7 @@ def test_gravity_takes_one_acceleration_per_direction_of_space():
 
 
 def test_an_initial_displacement_of_a_steady_solid_is_refused():
-    bar = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "0.5 m"], "cells": [4, 1]}})
+    bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "0.5 m"], "cells": [4, 1]}}})
     bar.physics("solid_mechanics", formulation="plane_stress")
     bar.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
     bar.initial_conditions(displacement=["0 m", "0 m"])
@@ -460,7 +507,7 @@ def test_an_initial_displacement_of_a_steady_solid_is_refused():
 
 
 def test_a_thermal_expansion_takes_its_two_properties_together():
-    slab = dualmesh.problem(mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}})
+    slab = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}}})
     slab.physics("heat_conduction")
     slab.physics("solid_mechanics", formulation="plane_strain")
     slab.properties(
@@ -500,7 +547,7 @@ def test_a_bar_with_a_coefficient_of_the_temperature_expands_by_its_secant_strai
         "  right: {temperature: 593.15 K}\n"
         "  bottom: {displacement_y: 0 m}\n"
     )
-    solution = dualmesh.problem.from_file(case).solve(report="none")
+    solution = dualmesh.Problem(case).solve(report="none")
     strain = (1.0e-5 + 4.0e-9 * 593.15) * (593.15 - 293.15)
     x, y = solution.coordinates("displacement").T
     displacement = solution.field("displacement")
@@ -511,7 +558,7 @@ def test_a_bar_with_a_coefficient_of_the_temperature_expands_by_its_secant_strai
 def test_an_expansion_coefficient_of_a_wrong_unit_is_refused_with_its_key():
     """The input language checks the unit of a formula: b T with b in 1/K has the unit 1, and the
     expansion coefficient takes 1/K."""
-    bar = dualmesh.problem(mesh={"rectangle": {"size": ["2 m", "0.5 m"], "cells": [2, 1]}})
+    bar = dualmesh.Problem({"mesh": {"rectangle": {"size": ["2 m", "0.5 m"], "cells": [2, 1]}}})
     bar.physics("heat_conduction")
     bar.physics("solid_mechanics", formulation="plane_stress")
     with pytest.raises(
@@ -528,7 +575,7 @@ def test_the_heat_of_the_example_case_leaves_through_its_held_and_cooled_sides()
     from pathlib import Path
 
     example = Path(__file__).resolve().parents[2] / "examples" / "heated_plate.yaml"
-    solution = dualmesh.problem.from_file(str(example)).solve(report="none")
+    solution = dualmesh.Problem(str(example)).solve(report="none")
     left = solution.postprocessor("heat_through_left")[-1]
     top = solution.postprocessor("heat_through_top")[-1]
     assert left + top == pytest.approx(1.0e6 * 0.1 * 0.02, rel=1e-8)
@@ -540,7 +587,7 @@ def test_a_conductivity_of_the_position_and_the_time_gives_the_exact_temperature
     x = L = 0.1 m, with the source q = (100 K / L) (k0 / L) = 0.45 MW/m^3.  The linear
     T = 400 K - (100 K) x / L solves -(k T')' = (100 K / L) dk/dx = q at every time, and the
     elements represent it exactly, since k is linear in x."""
-    slab = dualmesh.problem(mesh={"segment": {"length": "0.1 m", "cells": 10}})
+    slab = dualmesh.Problem({"mesh": {"segment": {"length": "0.1 m", "cells": 10}}})
     slab.physics("heat_conduction")
     slab.properties(
         thermal_conductivity="[45 W/(m*K)]*(1 + x/[0.1 m] + time/[1 s])",
@@ -561,8 +608,8 @@ def test_the_input_leaves_the_flow_formulation_to_the_physics():
     from dualmesh.input.build import build_problem
 
     quadratic = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 2, 2, element_type="Quad9")
-    tank = dualmesh.problem(
-        mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}}, method="FEM"
+    tank = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [2, 2]}}, "method": "FEM"}
     )
     tank.physics("fluid_dynamics")
     tank.properties(density="1000 kg/m^3", dynamic_viscosity="1e-3 Pa*s")
@@ -583,7 +630,7 @@ def test_a_distributed_run_names_its_pvtu_files_and_one_process_writes_the_colle
             return [output.path(f"_{index:05d}.pvtu")]
 
     def run(directory):
-        series = Series(Output(directory=str(directory), file_base="run", step_interval=1))
+        series = Series(Output(file=str(directory / "run"), step_interval=1))
         files = [path for time in (1.0, 2.0) for path in series.write(distributed_problem(), time)]
         series.write_collection("pvtu")
         return [Path(path).name for path in files]

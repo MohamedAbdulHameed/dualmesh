@@ -28,12 +28,12 @@ def box(n=(6, 2, 2)):
 def cantilever(conditions, mesh=None):
     """A 3D cantilever clamped at x = 0 and loaded at x = 1, with the
     boundary conditions added by ``conditions(problem)``."""
-    problem = dualmesh.Problem(mesh or box(), method="fem")
+    problem = dualmesh.engine.Problem(mesh or box(), method="fem")
     problem.add_physics(
         "solid_mechanics",
         formulation="three_dimensional",
-        youngs_modulus=1.0e9,
-        poissons_ratio=0.3,
+        Young_modulus=1.0e9,
+        Poisson_ratio=0.3,
     )
     conditions(problem)
     problem.solve()
@@ -114,8 +114,8 @@ def test_boundary_measure_includes_the_coordinate_factor():
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.1, x_max=radius, y_min=0.0, y_max=length, num_x_elements=3, num_y_elements=5
     )
-    problem = dualmesh.Problem(mesh, method="fem", coordinates="axisymmetric")
-    problem.add_variable("disp_x")
+    problem = dualmesh.engine.Problem(mesh, method="fem", coordinate_system="axisymmetric")
+    problem.add_variable("displacement_x")
     assert problem.boundary_area("right") == pytest.approx(2 * math.pi * radius * length, rel=1e-12)
     # The top annulus between r = 0.1 and 0.3: pi (0.3^2 - 0.1^2).
     assert problem.boundary_area("top") == pytest.approx(math.pi * (radius**2 - 0.1**2), rel=1e-12)
@@ -147,97 +147,94 @@ def test_write_sidesets_writes_mixed_faces_wound_outward(tmp_path):
     assert numpy.concatenate(surface.cell_data["bottom"]).sum() == len(prism.sideset("bottom"))
 
 
-# ---- one condition on several variables ---------------------------------------
-
-
-def clamped_by_loop(problem):
-    for v in ("disp_x", "disp_y", "disp_z"):
-        problem.add_boundary_condition("Dirichlet", "left", variable=v, value=0.0)
-    problem.add_boundary_condition("traction", "right", variable="disp_y", traction=-50.0 / 0.02)
-
-
 # ---- total force ---------------------------------------------------------------
 
 
+def loaded_cantilever(**load):
+    """A box 1 m x 0.2 m x 0.1 m in the input tree, clamped at x = 0 and loaded at x = 1 m by
+    the condition load, with the force of its support."""
+    beam = dualmesh.Problem(
+        {"mesh": {"box": {"size": ["1 m", "0.2 m", "0.1 m"], "cells": [6, 2, 2]}}}
+    )
+    beam.physics("solid_mechanics")
+    beam.properties(Young_modulus="1 GPa", Poisson_ratio=0.3)
+    beam.boundary_conditions("left", displacement=["0 m", "0 m", "0 m"])
+    beam.boundary_conditions("right", **load)
+    beam.postprocessors("support", flow="traction_y", boundary="left")
+    return beam.solve(report="none")
+
+
 def test_total_force_gives_the_same_solution_as_the_traction():
-    reference = cantilever(clamped_by_loop)
-
-    def by_force(problem):
-        problem.add_boundary_condition(
-            "Dirichlet", "left", variable=["disp_x", "disp_y", "disp_z"], value=0.0
-        )
-        problem.add_boundary_condition("traction", "right", variable="disp_y", total_force=-50.0)
-
-    problem = cantilever(by_force)
-    assert numpy.max(
-        numpy.abs(numpy.array(problem.values("disp_y")) - numpy.array(reference.values("disp_y")))
-    ) < 1e-10 * numpy.max(numpy.abs(reference.values("disp_y")))
-    assert -problem.boundary_flux("disp_y", "left") == pytest.approx(50.0, rel=1e-9)
+    """A total force of 50 N down on the end of 0.02 m^2 is the traction 2500 Pa down."""
+    reference = loaded_cantilever(traction=["0 Pa", f"{-50.0 / 0.02} Pa", "0 Pa"])
+    solution = loaded_cantilever(total_force=["0 N", "-50 N", "0 N"])
+    deflection = reference.field("displacement")[:, 1]
+    assert (
+        numpy.abs(solution.field("displacement")[:, 1] - deflection).max()
+        < 1e-10 * numpy.abs(deflection).max()
+    )
+    assert solution.postprocessor("support")[-1] == pytest.approx(50.0, rel=1e-9)
 
 
 def test_total_force_on_a_plane_strip_with_a_thickness():
-    # In a plane problem the total force acts on the whole thickness: the
-    # reaction equals it for any thickness, and the extension is inversely
-    # proportional to the thickness.
+    """In a plane problem the total force acts on the whole thickness: the reaction equals it
+    for any thickness, and the extension is inversely proportional to the thickness."""
     extension = {}
     for thickness in (1.0, 0.01):
-        mesh = dualmesh.generate_rectangle_mesh(
-            x_min=0.0, x_max=1.0, y_min=0.0, y_max=0.1, num_x_elements=10, num_y_elements=2
+        strip = dualmesh.Problem(
+            {"mesh": {"rectangle": {"size": ["1 m", "0.1 m"], "cells": [10, 2]}}}
         )
-        problem = dualmesh.Problem(mesh, method="fem")
-        problem.add_physics(
-            "solid_mechanics",
-            formulation="plane_stress",
-            youngs_modulus=1.0e9,
-            poissons_ratio=0.3,
-            thickness=thickness,
-        )
-        problem.add_boundary_condition(
-            "Dirichlet", "left", variable=["disp_x", "disp_y"], value=0.0
-        )
-        problem.add_boundary_condition(
-            "traction",
-            "right",
-            variable="disp_x",
-            total_force=1000.0,
-        )
-        problem.solve()
-        assert -problem.boundary_flux("disp_x", "left") == pytest.approx(-1000.0, rel=1e-9)
-        extension[thickness] = max(problem.values("disp_x"))
+        strip.physics("solid_mechanics", formulation="plane_stress", thickness=f"{thickness} m")
+        strip.properties(Young_modulus="1 GPa", Poisson_ratio=0.3)
+        strip.boundary_conditions("left", displacement=["0 m", "0 m"])
+        strip.boundary_conditions("right", total_force=["1000 N", "0 N"])
+        strip.postprocessors("support", flow="traction_x", boundary="left")
+        strip.postprocessors("extension", maximum="displacement_x")
+        solution = strip.solve(report="none")
+        assert solution.postprocessor("support")[-1] == pytest.approx(-1000.0, rel=1e-9)
+        extension[thickness] = solution.postprocessor("extension")[-1]
     assert extension[0.01] == pytest.approx(100.0 * extension[1.0], rel=1e-9)
 
 
 def test_total_force_in_axisymmetric_coordinates():
-    # A hollow cylinder pulled along its axis by 1 kN on its top annulus.
-    mesh = dualmesh.generate_rectangle_mesh(
-        x_min=0.1, x_max=0.3, y_min=0.0, y_max=1.0, num_x_elements=4, num_y_elements=8
+    """A hollow cylinder 0.1 m < r < 0.3 m pulled along its axis by 1 kN on its top annulus. With
+    nu = 0 the axial stress is uniform, F / A, and the top moves by F L / (E A)."""
+    tube = dualmesh.Problem(
+        {
+            "mesh": {
+                "rectangle": {
+                    "origin": ["0.1 m", "0 m"],
+                    "size": ["0.2 m", "1 m"],
+                    "cells": [4, 8],
+                },
+                "coordinate_system": "axisymmetric",
+            }
+        }
     )
-    problem = dualmesh.Problem(mesh, method="fem", coordinates="axisymmetric")
-    problem.add_physics(
-        "solid_mechanics",
-        formulation="axisymmetric",
-        youngs_modulus=1.0e9,
-        poissons_ratio=0.0,
-    )
-    problem.add_boundary_condition("Dirichlet", "bottom", variable="disp_z", value=0.0)
-    problem.add_boundary_condition("traction", "top", variable="disp_z", total_force=1000.0)
-    problem.solve()
+    tube.physics("solid_mechanics")
+    tube.properties(Young_modulus="1 GPa", Poisson_ratio=0)
+    tube.boundary_conditions("bottom", displacement_z="0 m")
+    tube.boundary_conditions("top", total_force=["0 N", "1000 N"])
+    tube.postprocessors("top", maximum="displacement_z")
     area = math.pi * (0.3**2 - 0.1**2)
-    # With nu = 0 the axial stress is uniform, F / A, and the top moves by
-    # F L / (E A).
-    assert max(problem.values("disp_z")) == pytest.approx(1000.0 / (1.0e9 * area), rel=1e-9)
+    assert tube.solve(report="none").postprocessor("top")[-1] == pytest.approx(
+        1000.0 / (1.0e9 * area), rel=1e-9
+    )
 
 
 def test_traction_and_total_force_together_are_refused():
     def both(problem):
         problem.add_boundary_condition(
-            "Dirichlet", "left", variable=["disp_x", "disp_y", "disp_z"], value=0.0
+            "Dirichlet",
+            "left",
+            variable=["displacement_x", "displacement_y", "displacement_z"],
+            value=0.0,
         )
         problem.add_boundary_condition(
-            "traction", "right", variable="disp_y", traction=-1.0, total_force=-50.0
+            "traction", "right", variable="displacement_y", value=-1.0, total_force=-50.0
         )
 
-    with pytest.raises(Exception, match="give only one of 'traction' and 'total_force'"):
+    with pytest.raises(Exception, match="give only one of 'value' and 'total_force'"):
         cantilever(both)
 
 
@@ -254,7 +251,7 @@ def two_squares():
 
 
 def test_a_part_without_any_condition_is_reported():
-    problem = dualmesh.Problem(two_squares(), method="fem")
+    problem = dualmesh.engine.Problem(two_squares(), method="fem")
     problem.add_variable("T")
     problem.add_kernel("diffusion", variable="T")
     problem.add_boundary_condition("Dirichlet", "left", variable="T", value=1.0)
@@ -270,7 +267,7 @@ def test_a_part_held_otherwise_is_accepted(anchor):
     """The singularity check accepts a part held by any of these, and the answer obeys the
     maximum principle: between the prescribed 1 and 0 (the Robin and the reaction terms pull
     towards 0)."""
-    problem = dualmesh.Problem(two_squares(), method="fem")
+    problem = dualmesh.engine.Problem(two_squares(), method="fem")
     problem.add_variable("T")
     problem.add_kernel("diffusion", variable="T")
     problem.add_boundary_condition("Dirichlet", "left", variable="T", value=1.0)
@@ -289,7 +286,7 @@ def test_a_part_held_otherwise_is_accepted(anchor):
 def test_a_transient_part_without_condition_is_accepted():
     """The capacity term makes the system of every time step nonsingular.  The answer heats from
     0 towards the prescribed 1 and stays between them."""
-    problem = dualmesh.Problem(two_squares(), method="fem")
+    problem = dualmesh.engine.Problem(two_squares(), method="fem")
     problem.add_variable("T", initial_condition=0.0)
     problem.add_kernel("diffusion", variable="T")
     problem.add_kernel("time_derivative", variable="T")

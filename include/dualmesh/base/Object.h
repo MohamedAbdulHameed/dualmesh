@@ -77,7 +77,7 @@ class ResidualObject : public Object
 public:
   explicit ResidualObject(const InputParameters & params);
   static InputParameters validParams();
-  /// Add 'block', 'quadrature' and 'reduced_integration', the parameters of an object that is integrated over elements or sides.
+  /// Add 'block', 'quadrature' and 'integration', the parameters of an object that is integrated over elements or sides.
   static void addIntegrationParams(InputParameters & p);
 
   void initialSetup(Problem & problem) override;
@@ -101,6 +101,8 @@ public:
 protected:
   /// Resolve a coupled variable name given by parameter @p param.
   int coupledVariable(Problem & problem, const std::string & param) const;
+  /// Whether the parameter 'integration' is reduced (true) or full (false).
+  bool reducedIntegration() const;
 
   std::string _var_name;
   int _var = -1;

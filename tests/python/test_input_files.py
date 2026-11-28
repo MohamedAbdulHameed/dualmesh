@@ -17,8 +17,8 @@ tree = {
         "thermal_conductivity": {"fuel": "1/([0.0375 m*K/W] + [2.165e-4 m/W]*temperature)"},
         "Poisson_ratio": 0.3,
     },
-    "time": {"end_time": "1000 s", "step_control": {"by": "error", "relative_tolerance": 1e-3}},
-    "output": {"fields": ["temperature", "displacement"], "interval": 10},
+    "time": {"end_time": "1000 s", "step_control": {"by": "error", "error_tolerance": 1e-3}},
+    "output": {"fields": ["temperature", "displacement"], "step_interval": 10},
 }
 
 

@@ -8,9 +8,10 @@ finite element method (FEM) and the dual mesh control domain method (DMCDM).
 The problem
 -----------
 
-The unit square holds a fluid whose top side, the lid, slides at the speed 1,
-while the other sides are at rest.  With the density :math:`\rho = 1000` and
-the dynamic viscosity :math:`\mu = 1`, the Reynolds number
+The square of side :math:`1\ \mathrm{m}` holds a fluid whose top side, the
+lid, slides at :math:`1\ \mathrm{m/s}`, while the other sides are at rest.
+With the density :math:`\rho = 1000\ \mathrm{kg/m^3}` and the dynamic
+viscosity :math:`\mu = 1\ \mathrm{Pa\,s}`, the Reynolds number
 :math:`Re = \rho U L / \mu`, with the lid speed :math:`U` and the side
 :math:`L`, is 1000.  The steady flow is one large vortex with two smaller ones
 in the lower corners.  [Erturk2005]_ solved it on a :math:`601 \times 601` grid
@@ -23,22 +24,52 @@ and tabulated the velocity :math:`v_x` along the vertical centerline
 The setup
 ---------
 
+The steady flow of the equal-order formulation on the :math:`128 \times 128`
+mesh, with the velocity :math:`v_x` along the vertical centerline as a line
+postprocessor:
+
 .. code-block:: python
 
    import dualmesh
 
-   mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 128, 128)
-   problem = dualmesh.Problem(mesh, method="DMCDM")  # Or "FEM"
-   flow = problem.add_physics(
-       "fluid_dynamics",
-       dynamic_viscosity=1.0,
-       density=1000.0,
-       formulation="equal_order",
+   flow = dualmesh.Problem()
+   flow.mesh(rectangle={"size": ["1 m", "1 m"], "cells": [128, 128]})
+   flow.method("DMCDM")  # Or "FEM"
+   flow.physics("fluid_dynamics", formulation="equal_order")
+   flow.properties(density="1000 kg/m^3", dynamic_viscosity="1 Pa*s")
+   flow.boundary_conditions("top", velocity=["1 m/s", "0 m/s"])
+   # Given last, so that the two top corners belong to the walls
+   for wall in ("left", "right", "bottom"):
+       flow.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+   flow.postprocessors(
+       "vertical_centerline", value="velocity_x", line={"from": ["0.5 m", "0 m"], "to": ["0.5 m", "1 m"], "count": 101}
    )
-   flow.add_boundary_condition(["velocity_x = 1", "velocity_y = 0"], boundary="top")
-   # Added last, so that the two top corners belong to the walls
-   flow.add_boundary_condition(["velocity_x = 0", "velocity_y = 0"], boundary=["left", "right", "bottom"])
-   problem.solve()
+   flow.output(file="cavity", fields=["velocity"])
+   solution = flow.solve()
+   profile = solution.line("vertical_centerline")
+
+The same input as a case file reads:
+
+.. code-block:: yaml
+
+   mesh:
+     rectangle: {size: [1 m, 1 m], cells: [128, 128]}
+   method: DMCDM
+   physics:
+     fluid_dynamics: {formulation: equal_order}
+   properties:
+     density: 1000 kg/m^3
+     dynamic_viscosity: 1 Pa*s
+   boundary_conditions:
+     top: {velocity: [1 m/s, 0 m/s]}
+     left: {velocity: [0 m/s, 0 m/s]}
+     right: {velocity: [0 m/s, 0 m/s]}
+     bottom: {velocity: [0 m/s, 0 m/s]}
+   postprocessors:
+     vertical_centerline: {value: velocity_x, line: {from: [0.5 m, 0 m], to: [0.5 m, 1 m], count: 101}}
+   output:
+     file: cavity
+     fields: [velocity]
 
 Where Newton's method does not converge from the Stokes start, the solve
 raises the lid speed from rest in steps.  The Taylor-Hood element, with a
@@ -46,9 +77,12 @@ quadratic velocity and a linear pressure, takes ``formulation="Taylor-Hood"``
 and FEM on ``Quad9`` elements, half as many per side.  The projection time
 integration (``time_integration="projection"``) marches the flow from rest on
 the :math:`64 \times 64` mesh, with each time step set by the Courant number 0.5 (the distance the flow
-travels in a step over the element size), until the velocity changes by less than :math:`10^{-7}` per unit time.
-It reaches that state by :math:`t = 150` with FEM and :math:`t = 160` with
-DMCDM.
+travels in a step over the element size), until the velocity changes by less
+than :math:`10^{-7}\ \mathrm{m/s}` per second.  It reaches that state by
+:math:`t = 150\ \mathrm{s}` with FEM and :math:`t = 160\ \mathrm{s}` with
+DMCDM.  The script builds these two runs at the developer layer,
+:class:`dualmesh.engine.Problem`, because a generated mesh of the input has
+linear cells and a transient run of the input stops at its end time.
 
 Results
 -------

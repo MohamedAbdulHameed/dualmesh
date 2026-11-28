@@ -9,6 +9,8 @@ import dualmesh
 import numpy
 import pytest
 from dualmesh._core import InputError
+from helpers import on_mesh
+from test_contact import add_stresses, stresses
 
 methods = ["FEM", "DMCDM"]
 E, nu = 2e11, 0.3
@@ -21,30 +23,30 @@ def test_a_body_turned_by_its_whole_boundary_is_stress_free(method, large):
     """Every face of a box turned by 0.3 rad about a skew axis through a point off the body: the
     body turns rigidly, by the linear rotation angle k x r at small strain and by the finite
     rotation of Rodrigues at large deformation, with no stress either way."""
-    mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 2, 2, 2)
-    problem = dualmesh.Problem(mesh, method=method)
-    solid = problem.add_physics(
-        "solid_mechanics", youngs_modulus=E, poissons_ratio=nu, large_deformation=large
+    box = dualmesh.Problem(
+        {"mesh": {"box": {"size": ["1 m"] * 3, "cells": [2, 2, 2]}}, "method": method}
     )
+    box.physics("solid_mechanics", kinematics="finite" if large else "small")
+    box.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu)
     axis, center, angle = numpy.array([1.0, 2.0, 2.0]) / 3.0, [0.5, -1.0, 2.0], 0.3
-    solid.add_boundary_condition(
-        "rotation",
-        boundary=list(mesh.sideset_names()),
-        axis=list(3 * axis),
-        center=center,
-        angle=0.3,
-    )
-    problem.solve(report="none")
-    r = numpy.asarray(mesh.points()) - center
+    for face in ("left", "right", "bottom", "top", "back", "front"):
+        box.boundary_conditions(
+            face, angle=f"{angle} rad", axis=[1, 2, 2], center=[f"{c} m" for c in center]
+        )
+    components = ("xx", "yy", "zz", "yz", "xz", "xy")
+    mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 2, 2, 2)
+    for component in components:
+        add_stresses(box, mesh, component)
+    solution = box.solve(report="none")
+    r = solution.coordinates("displacement") - center
     if large:
         K = numpy.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
         rotation = numpy.eye(3) + math.sin(angle) * K + (1 - math.cos(angle)) * K @ K
         expected = r @ rotation.T - r
     else:
         expected = angle * numpy.cross(axis, r)
-    u = numpy.c_[[problem.values(n) for n in ("disp_x", "disp_y", "disp_z")]].T
-    assert u == pytest.approx(expected, abs=1e-12)
-    stress = problem.property_at_centroids("stress")
+    assert solution.field("displacement") == pytest.approx(expected, abs=1e-12)
+    stress = numpy.array([stresses(solution, component) for component in components])
     assert numpy.abs(stress).max() < 1e-6 * E * angle
 
 
@@ -74,43 +76,45 @@ def test_a_torque_twists_an_annulus_as_the_closed_form(method):
     approaches."""
     a, b, T, h = 0.5, 1.0, 1e6, 0.2
     mesh = closed_annulus(a, b, 16, 64)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="plane_strain",
-        youngs_modulus=E,
-        poissons_ratio=nu,
+        Young_modulus=E,
+        Poisson_ratio=nu,
         thickness=h,
     )
     solid.add_boundary_condition("fixed", boundary="outer")
     solid.add_boundary_condition(f"torque = {T}", boundary="inner", center=[0.0, 0.0])
     problem.solve(report="none")
     xy = numpy.asarray(mesh.points())[:, :2]
-    fx = problem.boundary_flux("disp_x", "outer", per_node=True)
-    fy = problem.boundary_flux("disp_y", "outer", per_node=True)
+    fx = problem.boundary_flux("displacement_x", "outer", per_node=True)
+    fy = problem.boundary_flux("displacement_y", "outer", per_node=True)
     # The flux leaves the body: it is the force of the body on the support.
     moment = sum(xy[n, 0] * fy[n] - xy[n, 1] * fx[n] for n in fx)
     assert moment == pytest.approx(T, rel=1e-10 if method == "FEM" else 5e-3)
     force = solid.reaction_force("outer")
     assert abs(force["x"]) < 1e-9 * T and abs(force["y"]) < 1e-9 * T
     r = numpy.hypot(xy[:, 0], xy[:, 1])
-    hoop = (xy[:, 0] * problem.values("disp_y") - xy[:, 1] * problem.values("disp_x")) / r
+    hoop = (
+        xy[:, 0] * problem.values("displacement_y") - xy[:, 1] * problem.values("displacement_x")
+    ) / r
     expected = T * r * (1 / r**2 - 1 / b**2) / (4 * math.pi * G * h)
     inner = numpy.abs(r - a) < 1e-9
     assert hoop[inner] == pytest.approx(expected[inner], rel=3e-3)
 
 
 def test_the_input_of_rotation_and_torque_is_checked():
-    plane = dualmesh.Problem(dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 1, 1))
-    solid = plane.add_physics("solid_mechanics", formulation="plane_strain", youngs_modulus=E)
+    plane = dualmesh.engine.Problem(dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 1, 1))
+    solid = plane.add_physics("solid_mechanics", formulation="plane_strain", Young_modulus=E)
     with pytest.raises(InputError, match="turns about z; give the center only"):
         solid.add_boundary_condition(
-            "rotation", boundary="left", axis=[0, 0, 1], center=[0, 0], angle=0.1
+            "rigid_rotation", boundary="left", axis=[0, 0, 1], center=[0, 0], angle=0.1
         )
     with pytest.raises(InputError, match="give the boundary, the angle"):
-        solid.add_boundary_condition("rotation", boundary="left", center=[0, 0])
-    box = dualmesh.Problem(dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 1, 1, 1))
-    solid = box.add_physics("solid_mechanics", youngs_modulus=E)
+        solid.add_boundary_condition("rigid_rotation", boundary="left", center=[0, 0])
+    box = dualmesh.engine.Problem(dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 1, 1, 1))
+    solid = box.add_physics("solid_mechanics", Young_modulus=E)
     with pytest.raises(InputError, match="give the axis"):
         solid.add_boundary_condition("torque = 5", boundary="left", center=[0, 0, 0])
 
@@ -141,7 +145,7 @@ def turned_block(dimension, rotation):
 
 @pytest.mark.parametrize("method", methods)
 @pytest.mark.parametrize("dimension", [2, 3])
-def test_rollers_on_inclined_faces_give_the_uniaxial_state(method, dimension):
+def test_rollers_on_inclined_faces_give_the_uniaxial_state(method, dimension, tmp_path):
     """A block turned in space, on rollers on its faces x' = 0, y' = 0 (and z' = 0), pressed by p
     on y' = 1: the state is the uniaxial compression of its own axes, exactly, with the normal
     displacement zero on the rollers and the faces sliding freely along them; the rollers carry
@@ -156,27 +160,22 @@ def test_rollers_on_inclined_faces_give_the_uniaxial_state(method, dimension):
         ) @ numpy.array(
             [[1, 0, 0], [0, math.cos(1.1), -math.sin(1.1)], [0, math.sin(1.1), math.cos(1.1)]]
         )
-    mesh = turned_block(dimension, rotation)
-    problem = dualmesh.Problem(mesh, method=method)
-    solid = problem.add_physics(
-        "solid_mechanics",
-        formulation="plane_strain" if dimension == 2 else None,
-        youngs_modulus=E,
-        poissons_ratio=nu,
-    )
+    block = on_mesh(turned_block(dimension, rotation), tmp_path / "turned.msh", method=method)
+    block.physics("solid_mechanics", **({"formulation": "plane_strain"} if dimension == 2 else {}))
+    block.properties(Young_modulus=f"{E} Pa", Poisson_ratio=nu)
     for face in ["left", "bottom"] + (["back"] if dimension == 3 else []):
-        solid.add_boundary_condition("normal_displacement = 0", boundary=face)
-    solid.add_boundary_condition(f"pressure = {p}", boundary="top")
-    problem.solve(report="none")
-    names = ["disp_x", "disp_y", "disp_z"][:dimension]
-    u = numpy.c_[[problem.values(n) for n in names]].T @ rotation  # In the block's own axes
-    own = numpy.asarray(mesh.points())[:, :dimension] @ rotation
+        block.boundary_conditions(face, normal_displacement="0 m")
+    block.boundary_conditions("top", surface_pressure=f"{p} Pa")
+    block.postprocessors("support", flow="traction", boundary="bottom")
+    solution = block.solve(report="none")
+    u = solution.field("displacement") @ rotation  # In the block's own axes
+    own = solution.coordinates("displacement") @ rotation
     if dimension == 2:
         strain = [p * nu * (1 + nu) / E, -p * (1 - nu**2) / E]
     else:
         strain = [p * nu / E, -p / E, p * nu / E]
     assert u == pytest.approx(own * strain, abs=1e-9 * p / E)
-    support = solid.reaction_force("bottom")
-    assert [support[k] for k in "xyz"[:dimension]] == pytest.approx(
-        list(p * rotation[:, 1]), rel=1e-9, abs=1e-9 * p
-    )
+    support = [solution.postprocessor(f"support_{k}")[-1] for k in "xyz"[:dimension]]
+    assert support == pytest.approx(list(p * rotation[:, 1]), rel=1e-9, abs=1e-9 * p)
+    # The rollers carry their reaction as a field of their own.
+    assert "normal_force" in solution.field_names()

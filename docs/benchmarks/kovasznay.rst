@@ -36,7 +36,9 @@ The setup
 The steady solves prescribe the exact velocity on the left, bottom and top
 sides and the exact traction on the outflow side :math:`x = 1`.
 :class:`~dualmesh.mms.ManufacturedSolution` sets these conditions from the
-exact fields and runs the convergence study:
+exact fields and runs the convergence study.  It works at the developer layer,
+so it takes the physics by the name and the parameters of
+:meth:`dualmesh.engine.Problem.add_physics`:
 
 .. code-block:: python
 

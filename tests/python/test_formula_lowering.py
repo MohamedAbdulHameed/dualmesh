@@ -33,11 +33,11 @@ def test_a_conditional_and_the_functions_keep_their_meaning():
     assert value_at(formula, "1", x=4.0) == pytest.approx(2.0, rel=1e-14)
 
 
-def test_the_fields_take_the_names_of_the_engine():
+def test_the_fields_keep_their_standard_names_in_the_engine():
     text = engine_formula(
         "[200 GPa]*(1 - [1e-4 1/m]*displacement_x)", "Pa", "properties.Young_modulus"
     )
-    assert "disp_x" in text and "displacement_x" not in text
+    assert "displacement_x" in text
     text = engine_formula(
         "1/([0.0375 m*K/W] + [2.165e-4 m/W]*temperature)", "W/(m*K)", "properties.k"
     )

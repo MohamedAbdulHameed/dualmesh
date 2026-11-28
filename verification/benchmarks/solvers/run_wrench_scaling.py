@@ -30,24 +30,29 @@ direct_up_to = 250000  # Unknowns; the direct solver is skipped above this
 default_out = here.parents[2] / "docs" / "_static" / "figures" / "solvers"
 
 
-def solve(mesh_file, petsc_options):
+def solve(mesh_file, PETSc_options):
     import dualmesh
     import wrench
 
     mesh = dualmesh.read_mesh(str(mesh_file))
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     problem.add_physics(
         "solid_mechanics",
         formulation="three_dimensional",
-        youngs_modulus=wrench.youngs_modulus,
-        poissons_ratio=wrench.poissons_ratio,
+        Young_modulus=wrench.Young_modulus,
+        Poisson_ratio=wrench.Poisson_ratio,
     )
     problem.add_boundary_condition(
-        "Dirichlet", "jaws", variable=["disp_x", "disp_y", "disp_z"], value=0.0
+        "Dirichlet",
+        "jaws",
+        variable=["displacement_x", "displacement_y", "displacement_z"],
+        value=0.0,
     )
-    problem.add_boundary_condition("traction", "grip", variable="disp_y", total_force=-wrench.force)
+    problem.add_boundary_condition(
+        "traction", "grip", variable="displacement_y", total_force=-wrench.force
+    )
     start = time.perf_counter()
-    result = problem.solve(petsc_options=petsc_options, nonlinear_solver="linear")
+    result = problem.solve(PETSc_options=PETSc_options, nonlinear_solver="linear")
     elapsed = time.perf_counter() - start
     checks, _ = wrench.check(problem)
     return problem.num_active_dofs(), elapsed, result.linear_iterations, checks
@@ -65,7 +70,7 @@ def compute():
         "reaction": [],
         "moment": [],
         "bending_stress": [],
-        "von_mises_max": [],
+        "von_Mises_max": [],
     }
     with tempfile.TemporaryDirectory() as work:
         for size in sizes_mm:
@@ -82,9 +87,9 @@ def compute():
             data["reaction"].append(checks["reaction on the jaws (N)"][0])
             data["moment"].append(checks["moment about the nut (N m)"][0])
             data["bending_stress"].append(checks["bending stress at x = 60 mm (MPa)"][0])
-            data["von_mises_max"].append(checks["largest von Mises stress (MPa)"][0])
+            data["von_Mises_max"].append(checks["largest von Mises stress (MPa)"][0])
             print(
-                f"h = {size} mm: {unknowns} unknowns, multigrid {t_AMG:.1f} s ({iterations} iterations), direct {t_LU:.1f} s, bending stress {data['bending_stress'][-1]:.3f} MPa, peak von Mises {data['von_mises_max'][-1]:.1f} MPa",
+                f"h = {size} mm: {unknowns} unknowns, multigrid {t_AMG:.1f} s ({iterations} iterations), direct {t_LU:.1f} s, bending stress {data['bending_stress'][-1]:.3f} MPa, peak von Mises {data['von_Mises_max'][-1]:.1f} MPa",
                 flush=True,
             )
     return {key: numpy.asarray(value) for key, value in data.items()}

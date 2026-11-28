@@ -94,7 +94,7 @@ def projection_errors(n, method):
     from dualmesh import _core
 
     grid = mesh(n)
-    problem = dualmesh.Problem(grid, method=method.upper(), distributed=False)
+    problem = dualmesh.engine.Problem(grid, method=method.upper(), distributed=False)
     problem.add_physics(
         "fluid_dynamics",
         density=1.0,
@@ -119,8 +119,8 @@ def projection_errors(n, method):
     problem.solve_transient(
         end_time=10.0,
         time_step=1e-3,
-        time_stepper="cfl",
-        courant_number=0.5,
+        step_control={"by": "Courant"},
+        Courant_number=0.5,
         report="none",
     )
     # The pressure of an enclosed flow is known up to a constant: compare it with the exact one shifted to the same mean.

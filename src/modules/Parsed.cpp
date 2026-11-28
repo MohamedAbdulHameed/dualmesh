@@ -124,7 +124,7 @@ public:
     p.addRequired("argument",
                   ParameterKind::String,
                   "The expression of the argument of the table, such as temperature.");
-    p.addRequired("points",
+    p.addRequired("argument_values",
                   ParameterKind::RealList,
                   "The values of the argument at the rows of the table, in increasing order.");
     p.addRequired("values",
@@ -134,15 +134,15 @@ public:
     return p;
   }
   explicit TableProperty(const InputParameters & p)
-      : Property(p), _points(p.getRealList("points")), _values(p.getRealList("values"))
+      : Property(p), _points(p.getRealList("argument_values")), _values(p.getRealList("values"))
   {
     if (_points.size() < 2 || _points.size() != _values.size())
-      throw InputError("'" + name() + "': a table takes at least two points and one value per " +
-                       "point, and it has " + std::to_string(_points.size()) + " points and " +
-                       std::to_string(_values.size()) + " values.");
+      throw InputError("'" + name() + "': a table takes at least two argument_values and one " +
+                       "value per argument value, and it has " + std::to_string(_points.size()) +
+                       " argument_values and " + std::to_string(_values.size()) + " values.");
     for (std::size_t k = 1; k < _points.size(); ++k)
       if (!(_points[k] > _points[k - 1]))
-        throw InputError("'" + name() + "': the points of a table increase.");
+        throw InputError("'" + name() + "': the argument_values of a table increase.");
   }
   void initialSetup(Problem & problem) override
   {
@@ -217,7 +217,7 @@ public:
             "as in every expression of the code. ") +
         kExpressionHelp);
     p.addRequired("expression", ParameterKind::String, "The expression of the strain.");
-    p.addRequired("eigenstrain_name", ParameterKind::String, "Name of the declared property.");
+    p.addRequired("property_name", ParameterKind::String, "Name of the declared property.");
     p.addRequired("strain_type",
                   ParameterKind::String,
                   "'linear': the expression is the strain along each direction it acts in. "
@@ -288,7 +288,7 @@ public:
   }
   void declareProperties(PropertyRegistry & r) override
   {
-    _prop = r.declare(_params.getString("eigenstrain_name"), 6);
+    _prop = r.declare(_params.getString("property_name"), 6);
   }
   void computeProperties(QpContext & ctx) const override
   {

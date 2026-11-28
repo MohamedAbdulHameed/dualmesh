@@ -46,10 +46,24 @@ CAPITALISED = {
     "NAFEMS",
     "PDE",
     "Newmark",
+    "Young",
+    "Poisson",
+    "Hill",
+    "Rayleigh",
+    "Courant",
+    "Mises",
+    "Karman",
+    "Piola",
+    "Kirchhoff",
+    "Green",
+    "Lagrange",
+    "Lame",
+    "Newton",
+    "PETSc",
 }
 
 #: Abbreviations allowed by rule 4.2.
-ALLOWED_ABBREVIATIONS = {"num", "max", "min", "x", "y", "z", "r", "id", "disp"}
+ALLOWED_ABBREVIATIONS = {"x", "y", "z", "r", "id"}
 
 #: Abbreviations that rule 4.2 replaces by the full word.
 FORBIDDEN_WORDS = {
@@ -66,8 +80,8 @@ FORBIDDEN_WORDS = {
     "iter": "iteration",
     "iters": "iterations",
     "vel": "velocity",
-    "nu": "poissons_ratio",
-    "E": "youngs_modulus",
+    "nu": "Poisson_ratio",
+    "E": "Young_modulus",
     "rho": "density",
     "mu": "dynamic_viscosity",
     "alpha": "the full name",
@@ -90,7 +104,7 @@ FORBIDDEN_WORDS = {
     "init": "initial",
     "cfg": "configuration",
     "params": "parameters",
-    "poisson_ratio": "poissons_ratio",
+    "poisson_ratio": "Poisson_ratio",
     "material": "property (an object that computes properties is a property object)",
     "materials": "properties",
 }

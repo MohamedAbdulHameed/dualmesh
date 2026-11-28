@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "dualmesh/base/Checkpoint.h"
 #include "dualmesh/base/Problem.h"
+#include "dualmesh/core/Console.h"
+#include "dualmesh/linalg/PetscSolver.h"
 
 #include <algorithm>
 #include <cmath>
 #include <deque>
-#include <iostream>
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -54,10 +55,7 @@ public:
   void accept(const Vector & solution, double /*time*/) override;
   /// The trapezoidal rule (theta = 1/2, Crank-Nicolson) is second order and every other member of
   /// the theta family first.  The generalized-alpha and Newmark methods are second order.
-  int order() const override
-  {
-    return _dynamic || std::abs(_transient.theta - 0.5) < 1e-12 ? 2 : 1;
-  }
+  int order() const override { return _dynamic || std::abs(_theta - 0.5) < 1e-12 ? 2 : 1; }
   bool predict(double dt, Vector & predicted, double & factor) const override;
   /// The velocity of the last accepted state of a second-order equation, empty before a step.
   Vector velocity() const { return _committed ? _committed->v : Vector(); }
@@ -95,13 +93,26 @@ Problem::ThetaIntegrator::configure(const TransientOptions & transient,
   _transient = transient;
   _options = options;
   _dynamic = _problem.hasSecondOrderVariables();
-  _theta = transient.theta;
+  const std::string & scheme = transient.time_scheme;
   _alpha_m = _alpha_f = 0.0;
   _beta = 0.25;
   _gamma = 0.5;
-  if (_dynamic)
+  if (!_dynamic)
   {
-    if (transient.second_order_scheme == "generalized_alpha")
+    if (scheme.empty() || scheme == "backward_Euler")
+      _theta = 1.0;
+    else if (scheme == "Crank-Nicolson")
+      _theta = 0.5;
+    else if (scheme == "forward_Euler")
+      _theta = 0.0;
+    else
+      throw InputError("A problem without a second time derivative takes the time_scheme "
+                       "backward_Euler, Crank-Nicolson or forward_Euler, not '" +
+                       scheme + "'.");
+  }
+  else
+  {
+    if (scheme.empty() || scheme == "generalized_alpha")
     {
       const double rho = transient.spectral_radius;
       if (!(rho >= 0.0 && rho <= 1.0))
@@ -111,9 +122,10 @@ Problem::ThetaIntegrator::configure(const TransientOptions & transient,
       _gamma = 0.5 - _alpha_m + _alpha_f;
       _beta = 0.25 * (1.0 - _alpha_m + _alpha_f) * (1.0 - _alpha_m + _alpha_f);
     }
-    else if (transient.second_order_scheme != "Newmark")
-      throw InputError("Unknown scheme '" + transient.second_order_scheme +
-                       "' of a second-order equation (generalized_alpha or Newmark).");
+    else if (scheme != "Newmark")
+      throw InputError("A problem with a second time derivative takes the time_scheme "
+                       "generalized_alpha or Newmark, not '" +
+                       scheme + "'.");
     _theta = 1.0 - _alpha_f;
   }
   if (_theta <= 0.0)
@@ -286,7 +298,7 @@ Problem::ThetaIntegrator::predict(double h, Vector & predicted, double & factor)
   else
   {
     predicted = old + (h / h1) * (old - _accepted[1].first);
-    const double c = _transient.theta - 0.5;
+    const double c = _theta - 0.5;
     factor = std::abs(2.0 * c * h / (2.0 * c * h + h + h1));
   }
   return true;
@@ -403,7 +415,7 @@ constexpr double kSmallestRetryFraction = 0.1;
 /// The step after a step shortened to land on a target is at most this multiple of it.
 constexpr double kShortenedGrowth = 2.0;
 
-/// The step controllers of TransientOptions::time_stepper.
+/// The step controllers of TransientOptions::step_control.
 enum class Stepper
 {
   fixed,
@@ -416,25 +428,29 @@ enum class Stepper
 Stepper
 checkTransientOptions(const TransientOptions & tr, const TimeIntegrator & integrator)
 {
-  if (tr.dt <= 0)
+  if (tr.time_step <= 0)
     throw InputError("Transient: the time step must be positive.");
-  if (tr.theta < 0 || tr.theta > 1)
-    throw InputError("Transient: theta must be in [0, 1].");
+  const auto & scheme = tr.time_scheme;
+  if (!scheme.empty() && scheme != "backward_Euler" && scheme != "Crank-Nicolson" &&
+      scheme != "forward_Euler" && scheme != "generalized_alpha" && scheme != "Newmark")
+    throw InputError("Transient: unknown time_scheme '" + scheme +
+                     "' (use backward_Euler, Crank-Nicolson, forward_Euler, generalized_alpha or "
+                     "Newmark).");
   Stepper stepper = Stepper::fixed;
-  if (tr.time_stepper == "error")
+  if (tr.step_control == "error")
     stepper = Stepper::error;
-  else if (tr.time_stepper == "iteration")
+  else if (tr.step_control == "iterations")
     stepper = Stepper::iteration;
-  else if (tr.time_stepper == "cfl")
+  else if (tr.step_control == "Courant")
     stepper = Stepper::courant;
-  else if (tr.time_stepper != "fixed")
-    throw InputError("Transient: unknown time stepper '" + tr.time_stepper +
-                     "' (use fixed, error, iteration or cfl).");
+  else if (tr.step_control != "fixed")
+    throw InputError("Transient: unknown step_control '" + tr.step_control +
+                     "' (use fixed, error, iterations or Courant).");
   if (stepper == Stepper::courant && !integrator.measuresCourantNumber())
-    throw InputError("Transient: the cfl stepper needs a time integration that measures the "
-                     "Courant number, the projection integration of a flow.");
-  if (stepper == Stepper::courant && !(tr.courant_number > 0))
-    throw InputError("Transient: the Courant number of the cfl stepper must be positive.");
+    throw InputError("Transient: the step_control Courant needs a time integration that measures "
+                     "the Courant number, the projection integration of a flow.");
+  if (stepper == Stepper::courant && !(tr.Courant_number > 0))
+    throw InputError("Transient: the Courant_number of the step_control Courant must be positive.");
   if (tr.growth_factor < 1.0)
     throw InputError("Transient: growth_factor must be at least one.");
   if (tr.cutback_factor <= 0.0 || tr.cutback_factor >= 1.0)
@@ -624,7 +640,8 @@ private:
   /// The decision on a step: whether it is accepted, the size of the step after it (or of the
   /// retry of a rejected one), the largest next step that the controller allows without its
   /// growth cap (the step that the error estimate or the Courant number asks for, the given step
-  /// of the fixed stepper, or the choice of the iteration stepper), and the nonlinear iterations
+  /// of the fixed step control, or the choice of the iterations step control), and the nonlinear
+  /// iterations
   /// of the step.
   struct Decision
   {
@@ -634,7 +651,8 @@ private:
     int iterations = 0;
   };
 
-  /// A step is kept within [dt_min, dt_max].  An adaptive stepper also keeps it at most the
+  /// A step is kept within [minimum_time_step, maximum_time_step].  An adaptive step control also
+  /// keeps it at most the
   /// largest whose discretization does not depend on it: a larger step would change the answer
   /// by more than its error estimate measures.  A fixed step is the one given.
   double bounded(double h) const;
@@ -660,13 +678,17 @@ private:
   /// The rejection of a step of size @p size whose solve failed: a retry at a cut-back size.
   Decision cutBack(double size, int iterations) const;
   /// Return to the state @p old at @p start after the rejected step @p d, and take the size of
-  /// the retry.  False when the run stops because the size fell below dt_min or the steps were
-  /// rejected more than max_rejected_steps times in a row, which throws when the solver options
-  /// ask for it.
+  /// the retry.  False when the run stops because the size fell below minimum_time_step or the
+  /// steps were rejected more than maximum_rejected_steps times in a row, which throws when the
+  /// solver options ask for it.
   bool reject(const Decision & d, const Vector & old, double start);
   /// Count, check and commit the accepted step of size @p size, and write the output times it
   /// passed.
-  void accept(double size, int iterations);
+  void accept(double size);
+  /// The largest reduction of the residual over the Newton solves of one step, whose records
+  /// start at @p first in the history: an error-controlled step takes several, each starting at
+  /// its iteration 1.
+  double worstReduction(std::size_t first) const;
   /// The size of the step after the accepted step @p d of @p landing.
   double nextStep(const Decision & d, const Landing & landing);
   /// Write a checkpoint after the accepted step when one is due.
@@ -703,8 +725,10 @@ Problem::TransientRun::TransientRun(Problem & problem,
       _stepper(checkTransientOptions(tr, integrator)),
       _error(problem, problem._new_time_only, problem._second_order_variables),
       _span(tr.end_time - tr.start_time), _end(tr.end_time - kEndTolerance * std::abs(_span)),
-      _dt_min(tr.dt_min > 0 ? tr.dt_min : tr.dt * kSmallestStepFraction),
-      _dt_max(tr.dt_max > 0 ? tr.dt_max : std::abs(_span)), _order(integrator.order()),
+      _dt_min(tr.minimum_time_step > 0 ? tr.minimum_time_step
+                                       : tr.time_step * kSmallestStepFraction),
+      _dt_max(tr.maximum_time_step > 0 ? tr.maximum_time_step : std::abs(_span)),
+      _order(integrator.order()),
       _outputs(tr.output_times, kOutputTolerance * std::max(std::abs(_span), kSmallestSpan))
 {
 }
@@ -713,13 +737,18 @@ SolveResult
 Problem::TransientRun::run()
 {
   _p._time = _tr.start_time;
-  _dt = bounded(_tr.dt);
+  _dt = bounded(_tr.time_step);
   _outputs.writeAtStart(_p._time, _p._output_callback);
+  if (_options.verbose && _par.isRoot())
+    console::stepHeader();
   while (_p._time < _end)
   {
     const Landing landing = landOnTarget(_p._time, _outputs.target(_tr.end_time), _dt, _span);
     const Vector old = _p._U;
     const double start = _p._time;
+    const int linear_before = _total.linear_iterations;
+    const int newton_before = _total.total_iterations;
+    const std::size_t history_before = _total.history.size();
     const Decision d = attempt(old, start, landing.size);
     if (!d.accepted)
     {
@@ -727,15 +756,43 @@ Problem::TransientRun::run()
         return _total;
       continue;
     }
-    accept(landing.size, d.iterations);
+    accept(landing.size);
+    // An option of the user that no solver of the first step read changes nothing in the run:
+    // it is refused now, before the run spends its time.
+    if (_step == 1)
+      petsc::refuseUnreadOptions();
+    if (_options.verbose && _par.isRoot())
+      console::stepRow(_step,
+                       _p._time,
+                       landing.size,
+                       _total.total_iterations - newton_before,
+                       _total.linear_iterations - linear_before,
+                       worstReduction(history_before));
     _dt = nextStep(d, landing);
     checkpoint();
     _total.next_time_step = _dt;
-    if (_tr.max_steps > 0 && _step >= _tr.max_steps)
+    if (_tr.maximum_steps > 0 && _step >= _tr.maximum_steps)
       break;
   }
   _total.converged = true;
   return _total;
+}
+
+double
+Problem::TransientRun::worstReduction(std::size_t first) const
+{
+  const auto & history = _total.history;
+  double worst = 0.0, start = 0.0;
+  for (std::size_t i = first; i < history.size(); ++i)
+  {
+    if (i == first || history[i].iteration == 1)
+      start = history[i].residual_norm;
+    // The reduction so far of the solve, of which the last record of the solve is the final one.
+    const bool last = i + 1 == history.size() || history[i + 1].iteration == 1;
+    if (last && start > 0.0)
+      worst = std::max(worst, history[i].residual_norm / start);
+  }
+  return worst;
 }
 
 double
@@ -818,14 +875,14 @@ Problem::TransientRun::singleStep(const Vector & old, double start, double size)
     // The step that gives the Courant number aimed at, at the velocity just reached.
     const double courant = _integrator.courantNumber(_p._U, size);
     d.uncapped =
-        courant > 0 ? size * _tr.courant_number / courant : std::numeric_limits<double>::infinity();
+        courant > 0 ? size * _tr.Courant_number / courant : std::numeric_limits<double>::infinity();
     d.next_dt = std::min(d.uncapped, size * _tr.growth_factor);
   }
   else if (_stepper == Stepper::iteration)
   {
-    if (iterations < _tr.optimal_iterations - _tr.iteration_window)
+    if (iterations < _tr.target_iterations - _tr.iteration_window)
       d.next_dt = size * _tr.growth_factor;
-    else if (iterations > _tr.optimal_iterations + _tr.iteration_window)
+    else if (iterations > _tr.target_iterations + _tr.iteration_window)
       d.next_dt = size * _tr.cutback_factor;
     else
       d.next_dt = size;
@@ -834,8 +891,8 @@ Problem::TransientRun::singleStep(const Vector & old, double start, double size)
   else
   {
     // The fixed stepper grows back to the given step after a cutback.
-    d.uncapped = _tr.dt;
-    d.next_dt = std::min(size * _tr.growth_factor, _tr.dt);
+    d.uncapped = _tr.time_step;
+    d.next_dt = std::min(size * _tr.growth_factor, _tr.time_step);
   }
   return d;
 }
@@ -883,8 +940,13 @@ Problem::TransientRun::reject(const Decision & d, const Vector & old, double sta
   _resume = 0.0;
   _dt = std::max(d.next_dt, _dt_min);
   if (_options.verbose && _par.isRoot())
-    std::cout << "  step rejected at t = " << start << "; retrying with dt = " << _dt << "\n";
-  const bool stops = d.next_dt < _dt_min || _rejected_in_a_row > _tr.max_rejected_steps;
+  {
+    std::ostringstream os;
+    os << "The step from t = " << start << " s was rejected, and it is retried with a step of "
+       << _dt << " s.";
+    console::note(os.str());
+  }
+  const bool stops = d.next_dt < _dt_min || _rejected_in_a_row > _tr.maximum_rejected_steps;
   if (!stops)
     return true;
   if (_options.error_on_divergence)
@@ -895,22 +957,19 @@ Problem::TransientRun::reject(const Decision & d, const Vector & old, double sta
     if (d.next_dt < _dt_min)
       os << " and the step size reached " << d.next_dt << ", below the minimum " << _dt_min << ".";
     else
-      os << ", more than max_rejected_steps = " << _tr.max_rejected_steps << ".";
+      os << ", more than maximum_rejected_steps = " << _tr.maximum_rejected_steps << ".";
     throw std::runtime_error(os.str());
   }
   return false;
 }
 
 void
-Problem::TransientRun::accept(double size, int iterations)
+Problem::TransientRun::accept(double size)
 {
   _rejected_in_a_row = 0;
   ++_step;
   ++_total.time_steps;
   _total.step_history.emplace_back(_p._time, size);
-  if (_options.verbose && _par.isRoot())
-    std::cout << "  step " << _step << ": t = " << _p._time << ", dt = " << size << ", iterations "
-              << iterations << "\n";
   // A step whose solver reports success can still hold NaN or infinite values (an unstable
   // explicit term): the run stops there, before the values reach the output.
   if (_par.any(!_p._U.allFinite()))
@@ -918,7 +977,7 @@ Problem::TransientRun::accept(double size, int iterations)
     std::ostringstream os;
     os << "dualmesh: the solution has NaN or infinite values after the step to t = " << _p._time
        << ". Either the time step is too large for the explicit terms (lower time_step or "
-          "courant_number), or a property is not finite at the solution.";
+          "Courant_number), or a property is not finite at the solution.";
     throw std::runtime_error(os.str());
   }
   _integrator.accept(_p._U, _p._time);
@@ -985,6 +1044,9 @@ Problem::solveTransient(const TransientOptions & transient, const SolverOptions 
   // failure rather than throw.
   SolverOptions attempt = options;
   attempt.error_on_divergence = false;
+  // A transient run prints one row per step (TransientRun::accept), so its Newton solves print
+  // no tables of their own.
+  attempt.verbose = false;
   const CheckpointLayout layout = par.checkpointLayout(*this);
   // A restart continues from the time, the step size and the state of its checkpoint.
   TransientOptions tr = transient;
@@ -993,7 +1055,7 @@ Problem::solveTransient(const TransientOptions & transient, const SolverOptions 
   {
     const CheckpointTime point = readCheckpoint(tr.restart_file, *this, layout);
     tr.start_time = point.time;
-    tr.dt = point.dt > 0 ? point.dt : tr.dt;
+    tr.time_step = point.dt > 0 ? point.dt : tr.time_step;
     first_step = point.step;
   }
   _time = tr.start_time;

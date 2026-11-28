@@ -20,17 +20,24 @@ remote_stress, hole_radius = 100.0e6, 0.01  # Pa, m
 
 
 def plate():
-    quarter = dualmesh.problem(
-        mesh={"file": str(Path(__file__).with_name("plate_with_hole.msh")), "length_unit": "mm"}
+    quarter = dualmesh.Problem(
+        {
+            "mesh": {
+                "file": str(Path(__file__).with_name("plate_with_hole.msh")),
+                "length_unit": "mm",
+            }
+        }
     )
     quarter.physics("solid_mechanics", formulation="plane_stress")
     quarter.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
     quarter.boundary_conditions("left", "symmetry")
     quarter.boundary_conditions("bottom", "symmetry")
     quarter.boundary_conditions("outer", traction=["[100 MPa]*x/sqrt(x^2 + y^2)", "0 Pa"])
-    quarter.postprocessor("peak", point_value="stress_xx", point=["0 m", "10 mm"])
-    quarter.postprocessor(
-        "ligament", line="stress_xx", from_=["0 m", "10 mm"], to=["0 m", "50 mm"], points=5
+    quarter.postprocessors("peak", value="stress_xx", point=["0 m", "10 mm"])
+    quarter.postprocessors(
+        "ligament",
+        value="stress_xx",
+        line={"from": ["0 m", "10 mm"], "to": ["0 m", "50 mm"], "count": 5},
     )
     quarter.output(file="plate_with_hole", fields=["displacement"])
     return quarter

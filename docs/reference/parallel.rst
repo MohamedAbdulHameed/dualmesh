@@ -5,7 +5,8 @@ Parallel execution
 
 These functions report what the build supports and which Message Passing
 Interface (MPI) processes a run has, and they partition a mesh among the
-processes.  A :class:`Problem` distributes itself among the processes.
+processes.  A :class:`~dualmesh.engine.Problem` distributes itself among the
+processes.
 
 .. autosummary::
    :toctree: generated/

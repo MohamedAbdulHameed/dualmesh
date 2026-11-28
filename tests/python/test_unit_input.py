@@ -128,13 +128,11 @@ def test_a_malformed_quantity_is_refused(text, message):
         parse_quantity(text)
 
 
-def test_a_number_without_the_unit_of_its_quantity_is_refused_with_its_key():
-    """A bare 200e9 for Young's modulus could be in Pa or in GPa: the input states it."""
+def test_a_number_without_a_unit_is_the_value_in_SI_units():
+    """A bare 200e9 for Young's modulus is 200e9 Pa, as a number in the Python interface is."""
     key = "properties.Young_modulus"
-    with pytest.raises(InputError) as error:
-        to_SI(200.0e9, pressure, key)
-    assert str(error.value).startswith(key + ":")
-    assert "has no unit" in str(error.value)
+    assert to_SI(200.0e9, pressure, key) == 200.0e9
+    assert to_SI("200e9", pressure, key) == 200.0e9
 
 
 def test_a_value_of_the_wrong_dimension_is_refused_with_both_units():

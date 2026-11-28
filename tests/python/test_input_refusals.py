@@ -22,7 +22,7 @@ def _square():
     ],
 )
 def test_a_coefficient_out_of_its_range_is_refused(kernel, parameters, message):
-    problem = dualmesh.Problem(_square(), method="fem")
+    problem = dualmesh.engine.Problem(_square(), method="fem")
     problem.add_variable("u")
     with pytest.raises(InputError, match=message):
         problem.add_kernel(kernel, variable="u", **parameters)
@@ -31,7 +31,7 @@ def test_a_coefficient_out_of_its_range_is_refused(kernel, parameters, message):
 @pytest.mark.parametrize("alias", ["fvm", "finite_volume", "finite_element", "dual_mesh"])
 def test_a_method_has_one_name(alias):
     with pytest.raises(InputError, match="Unknown method"):
-        dualmesh.Problem(_square(), method=alias)
+        dualmesh.engine.Problem(_square(), method=alias)
 
 
 def test_a_mesh_without_elements_is_refused():
@@ -39,11 +39,11 @@ def test_a_mesh_without_elements_is_refused():
     for node in [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)]:
         mesh.add_node(list(node))
     with pytest.raises(InputError, match="has no elements"):
-        dualmesh.Problem(mesh)
+        dualmesh.engine.Problem(mesh)
 
 
 def test_a_second_value_on_the_same_boundary_is_refused():
-    problem = dualmesh.Problem(_square(), method="fem")
+    problem = dualmesh.engine.Problem(_square(), method="fem")
     problem.add_variable("u")
     problem.add_boundary_condition("Dirichlet", "left", variable="u", value=0.0)
     with pytest.raises(InputError, match="u on left is already prescribed"):
@@ -59,4 +59,4 @@ def test_a_negative_radius_is_refused(coordinates):
     else:
         mesh = dualmesh.generate_rectangle_mesh(-1.0, 1.0, 0.0, 1.0, num_elements=[4, 2])
     with pytest.raises(InputError, match="the radius is x, which must not be negative"):
-        dualmesh.Problem(mesh, coordinates=coordinates)
+        dualmesh.engine.Problem(mesh, coordinate_system=coordinates)

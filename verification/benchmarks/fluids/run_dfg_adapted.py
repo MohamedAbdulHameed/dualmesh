@@ -60,7 +60,7 @@ def compute(methods):
         flows = {}
 
         def build(mesh, method=method, flows=flows):
-            problem = dualmesh.Problem(mesh, method=method.upper())
+            problem = dualmesh.engine.Problem(mesh, method=method.upper())
             flow = problem.add_physics(
                 "fluid_dynamics",
                 density=1.0,
@@ -97,7 +97,7 @@ def compute(methods):
             build,
             start,
             ["velocity_x", "velocity_y"],
-            num_cycles=cycles,
+            cycles=cycles,
             marker=lambda indicators: dualmesh.mark_by_error_fraction(indicators, fraction),
             callback=record,
             report="none",

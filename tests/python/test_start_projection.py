@@ -6,6 +6,9 @@ The projection changes the velocity by du = - M^-1 D^T lambda, with M the mass m
 discrete divergence of the mass balance of the flow, so that D (u_0 + du) = 0 and the prescribed
 values stay.  A projected field leaves a second projection unchanged only when its discrete
 divergence is zero to round-off.
+
+The tests are built on the engine: they call the projection of the start by itself, and a
+transient run goes on from the end of another one.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ methods = ["FEM", "DMCDM"]
 
 
 def flow(mesh, method, **parameters):
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     physics = problem.add_physics(
         "fluid_dynamics", density=1.0, dynamic_viscosity=0.1, **parameters
     )
@@ -49,7 +52,11 @@ def walled_vortex(method, **parameters):
     problem, physics = flow(mesh, method, **parameters)
     walls = ["left", "right", "bottom", "top"]
     physics.add_boundary_condition(
-        ["velocity_x = -cos(x)*sin(y)", "velocity_y = sin(x)*cos(y)"], boundary=walls
+        [
+            "velocity_x = -[1 m/s]*cos(x/[1 m])*sin(y/[1 m])",
+            "velocity_y = [1 m/s]*sin(x/[1 m])*cos(y/[1 m])",
+        ],
+        boundary=walls,
     )
     problem.initialize()
     x, y = problem.node_coordinates()[:, 0], problem.node_coordinates()[:, 1]
@@ -108,7 +115,9 @@ def test_a_field_without_divergence_is_unchanged(method, enclosed):
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 6, 6, element_type="Tri3")
     problem, physics = flow(mesh, method, formulation="equal_order")
     walls = ["left", "right", "bottom"] + (["top"] if enclosed else [])
-    physics.add_boundary_condition(["velocity_x = x", "velocity_y = -y"], boundary=walls)
+    physics.add_boundary_condition(
+        ["velocity_x = [1 1/s]*x", "velocity_y = -[1 1/s]*y"], boundary=walls
+    )
     problem.initialize()
     x, y = problem.node_coordinates()[:, 0], problem.node_coordinates()[:, 1]
     problem.set_values("velocity_x", x)
@@ -141,7 +150,7 @@ def test_a_transient_run_reports_the_projection_of_its_start(method):
     """The first run projects its initial velocity and reports the correction, and a run that
     goes on from where the first stopped starts from that state as it is: two runs of backward
     Euler steps end where one run over both ends."""
-    steps = {"time_step": 0.01, "time_stepper": "fixed", "report": "none"}
+    steps = {"time_step": 0.01, "step_control": {"by": "fixed"}, "report": "none"}
     whole, _ = channel_from_rest(method, formulation="equal_order")
     whole.solve_transient(end_time=0.04, **steps)
     split, _ = channel_from_rest(method, formulation="equal_order")

@@ -20,18 +20,18 @@ Within one process, Open Multi-Processing (OpenMP) threads share the assembly
 loops, the loops that visit every element and add its contribution to the
 residual vector and the Jacobian matrix.  The threads share the memory of the
 process, so the mesh and the solution exist once.
-:meth:`~dualmesh.Problem.set_num_threads` sets the number of threads, and the
+:meth:`~dualmesh.engine.Problem.set_num_threads` sets the number of threads, and the
 default is the value of the ``OMP_NUM_THREADS`` environment variable or, when it
 is unset, the number of cores.  This level is limited to the cores and the memory
 of one machine.
 
-Across processes, a :class:`~dualmesh.Problem` splits the elements of its mesh
+Across processes, a :class:`~dualmesh.engine.Problem` splits the elements of its mesh
 among the processes of the Message Passing Interface (MPI).  Each process, or
 rank, holds its own part of the problem, and the ranks exchange data through
 MPI, so the memory of a cluster is available.  You launch a distributed script
 with ``mpirun``, as in ``mpirun -n 8 python script.py``, and the same script
 runs serially with ``python script.py``.  A problem splits itself when it runs
-on more than one process, and ``dualmesh.Problem(mesh, distributed=True)``
+on more than one process, and ``dualmesh.engine.Problem(mesh, distributed=True)``
 takes the distributed path on one process as well, which gives the serial
 answer.
 
@@ -90,14 +90,14 @@ not thread.
 The number of threads used
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:meth:`~dualmesh.Problem.effective_threads` reports the number of threads that
+:meth:`~dualmesh.engine.Problem.effective_threads` reports the number of threads that
 the assembly uses, which can be smaller than the number requested.
 
 - A build without OpenMP assembles on one thread.
 - A kernel, property, function or initial condition written in Python calls back
   into the interpreter, and the global interpreter lock of CPython lets one
   thread run Python at a time.  One such object makes
-  :attr:`~dualmesh.Problem.thread_safe` false and the assembly serial.  To thread
+  :attr:`~dualmesh.engine.Problem.thread_safe` false and the assembly serial.  To thread
   the problem, write that object in C++ or use a built-in type.
 - Starting a team of threads costs more than a small mesh takes to assemble.
   With :math:`N_{\mathrm{el}}` the number of elements and
@@ -222,7 +222,7 @@ Partitioning
 The split of the elements among the ranks sets the balance of the work and the
 amount of communication.  The communication grows with the edge cut, the number
 of faces whose two elements lie in different parts.  The partitioners are those
-of PETSc, chosen with the ``partitioner`` argument of :class:`~dualmesh.Problem`
+of PETSc, chosen with the ``partitioner`` argument of :class:`~dualmesh.engine.Problem`
 and available alone through :func:`~dualmesh.partition_mesh`.
 
 PETSc's unstructured mesh, DMPlex, receives the corner nodes of every element,
@@ -276,7 +276,7 @@ the true residual :math:`|\mathbf{b} - \mathbf{A}\mathbf{x}|` of a converged
 solve, with :math:`\mathbf{A}` the matrix, :math:`\mathbf{b}` the right side and
 :math:`\mathbf{x}` the solution, and marks the solve as failed when it exceeds
 :math:`\sqrt{\epsilon_r}\,|\mathbf{b}|`, with :math:`\epsilon_r` the relative
-tolerance.  The ``petsc_options`` of a solve replace the choice, and the options
+tolerance.  The ``PETSc_options`` of a solve replace the choice, and the options
 ``-dualmesh_schur`` and ``-dualmesh_split`` choose a split.
 :doc:`/user_guide/solving` lists them.
 
@@ -302,7 +302,7 @@ call it alone.
    :widths: 30 70
 
    * - Kind
-     - Methods of :class:`~dualmesh.Problem`
+     - Methods of :class:`~dualmesh.engine.Problem`
    * - Collective
      - ``solve``, ``solve_transient``, ``solve_eigenvalue``, ``sample``,
        ``sample_gradient``, ``integrate``, ``error_norms``,
@@ -318,7 +318,7 @@ A collective method returns the value of the whole domain on every rank.
 ``values`` returns the part of the rank, and ``gathered_values`` the whole field
 in the global order.  ``gathered_values`` builds a vector of the global size on
 every rank, so it suits tests and small problems.
-:meth:`~dualmesh.Problem.write_vtu` writes one ``.vtu`` file per rank and a
+:meth:`~dualmesh.engine.Problem.write_vtu` writes one ``.vtu`` file per rank and a
 ``.pvtu`` index, which ParaView and VisIt open as one data set.
 
 Distributed parts of a solve

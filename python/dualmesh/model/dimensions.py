@@ -8,6 +8,14 @@ and the zero test, which `graph` and `calculus` import from here.
 
 The rules:
 
+- A bare number of a formula has the free dimension `units.free`: it is a value in SI units,
+  and it takes the dimension that its term needs. A product or a quotient with a free factor,
+  and a power or a root of a free base, is free, and an operand that needs equal dimensions
+  takes the dimension of the others. So a term with a bare number agrees with any unit, and a
+  term without one, such as `exp(temperature)` or `temperature + x`, is checked. Where an
+  expected unit exists, a free result agrees with it. Where none does, as for the flux of a
+  model declared from its formula, `resolved_dimension` takes each bare number that no term
+  constrains as a pure number.
 - Sums, `maximum`, `minimum`, `hypot`, the comparisons, the items of a
   `list` and both branches of `conditional` need operands of equal
   dimension. A dimensionless zero, such as the Python number 0, matches every
@@ -32,7 +40,7 @@ The rules:
 from fractions import Fraction
 
 from dualmesh._core import InputError
-from dualmesh.units import base, dimension, dimensionless
+from dualmesh.units import base, dimension, dimensionless, free_dimension
 
 
 class dimension_error(InputError):
@@ -135,9 +143,19 @@ def describe(node) -> str:
     return f"'{node}' [{unit}]"
 
 
+def is_free(node) -> bool:
+    """Return whether node has the free dimension of a bare number, which absorbs a unit."""
+    return isinstance(node.dimension, free_dimension)
+
+
 def common_dimension(kind: str, first, second) -> dimension:
-    """Return the dimension that two operands share, or raise dimension_error."""
-    if first.dimension == second.dimension or is_zero(second, dimensionless_only=True):
+    """Return the dimension that two operands share, or raise dimension_error. A free operand
+    takes the dimension of the other."""
+    if is_free(first):
+        return second.dimension
+    if first.dimension == second.dimension or is_free(second):
+        return first.dimension
+    if is_zero(second, dimensionless_only=True):
         return first.dimension
     if is_zero(first, dimensionless_only=True):
         return second.dimension
@@ -161,6 +179,52 @@ def exponent_fraction(exponent) -> Fraction:
     return fraction
 
 
+def resolved_dimension(node, memo: dict | None = None) -> dimension:
+    """Return the dimension of node where no expected unit fixes it: a node whose dimension is
+    not free keeps it, and a free node takes the dimension of its operands, with each bare
+    number dimensionless. A sum, a `maximum`, a `minimum`, a `hypot`, a `list` and the branches
+    of a `conditional` take the first operand whose resolved dimension is not dimensionless, so a
+    bare number added to a constrained term takes its unit. So
+    `axial_stiffness*(1 + 1.5*strain_xx)*grad(axial_displacement)` is in N."""
+    if not is_free(node):
+        return node.dimension
+    memo = {} if memo is None else memo
+    if node in memo:
+        return memo[node]
+    kind, operands = node.kind, node.operands
+
+    def resolved(operand):
+        return resolved_dimension(operand, memo)
+
+    if kind in leaf_kinds:
+        result = dimensionless
+    elif kind in ("multiply", "dot", "inner", "outer", "antiderivative"):
+        result = resolved(operands[0]) * resolved(operands[1])
+    elif kind == "divide":
+        result = resolved(operands[0]) / resolved(operands[1])
+    elif kind == "power":
+        base_dimension = resolved(operands[0])
+        result = (
+            dimensionless
+            if base_dimension.is_dimensionless()
+            else base_dimension ** exponent_fraction(operands[1])
+        )
+    elif kind == "sqrt":
+        result = resolved(operands[0]) ** Fraction(1, 2)
+    elif kind == "inverse":
+        result = resolved(operands[0]) ** -1
+    elif kind == "grad":
+        result = resolved(operands[0]) / length
+    elif kind in same_as_first_operand:
+        result = resolved(operands[0])
+    else:
+        candidates = operands[1:] if kind == "conditional" else operands
+        found = (resolved(operand) for operand in candidates)
+        result = next((d for d in found if not d.is_dimensionless()), dimensionless)
+    memo[node] = result
+    return result
+
+
 def dimension_of(kind: str, operands: tuple, **attributes) -> dimension:
     """Return the dimension of a node of kind with operands, or raise dimension_error.
 
@@ -177,11 +241,11 @@ def dimension_of(kind: str, operands: tuple, **attributes) -> dimension:
     if kind == "sign":
         return dimensionless
     if kind == "list":
-        # The first item that is not a dimensionless zero gives the dimension of the list.
+        # The first item that is not a dimensionless zero or free gives the dimension of the list.
         leading = operands[0]
         for item in operands[1:]:
             common_dimension(kind, leading, item)
-            if is_zero(leading, dimensionless_only=True):
+            if is_zero(leading, dimensionless_only=True) or is_free(leading):
                 leading = item
         return leading.dimension
     if kind in dimensionless_functions:
@@ -198,6 +262,8 @@ def dimension_of(kind: str, operands: tuple, **attributes) -> dimension:
         base_operand, exponent = operands
         if not exponent.dimension.is_dimensionless():
             raise dimension_error(f"power needs a dimensionless exponent, got {describe(exponent)}")
+        if is_free(base_operand):
+            return base_operand.dimension
         if base_operand.dimension.is_dimensionless():
             return dimensionless
         return base_operand.dimension ** exponent_fraction(exponent)

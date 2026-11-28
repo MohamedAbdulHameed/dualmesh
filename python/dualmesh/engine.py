@@ -17,12 +17,21 @@ import numpy
 
 from . import _core
 from ._core import InputError
-from .console import header, problem_report, report_level, solve_report
+from .console import (
+    header,
+    problem_report,
+    quantities,
+    report_level,
+    results_report,
+    section,
+    solve_report,
+)
 from .modes import solve_buckling, solve_modes
 from .output import Output, Series
 from .parameters import suggestion
 from .physics import Coupling, Physics, problem_method, unique_name
 from .physics import create as create_physics
+from .physics.formulas import problem_context
 from .postprocessors import PostprocessorHistory
 from .postprocessors import create as create_postprocessor
 from .tables import ResultTables, Table, column_header
@@ -95,18 +104,43 @@ class SolveResult(ResultTables):
         return solve_report(self)
 
 
-#: The time schemes of solve_transient, by the weight theta of their steady terms at the new time.
-TIME_SCHEMES = {"backward_Euler": 1.0, "Crank-Nicolson": 0.5, "forward_Euler": 0.0}
+#: The time schemes of solve_transient of a problem without inertia, the theta methods, and the
+#: default first.
+TIME_SCHEMES = ("backward_Euler", "Crank-Nicolson", "forward_Euler")
+#: The time schemes of a problem with inertia, and the default first.
+SECOND_ORDER_SCHEMES = ("generalized_alpha", "Newmark")
 
 
-def _theta_of(time_scheme: str) -> float:
-    """The theta of a time scheme; its name may be written in lower case."""
-    for name, theta in TIME_SCHEMES.items():
-        if str(time_scheme).lower() == name.lower():
-            return theta
+def _scheme_name(time_scheme: str) -> str:
+    """The name of a theta method, written exactly as TIME_SCHEMES names it."""
+    if time_scheme in TIME_SCHEMES:
+        return time_scheme
     raise InputError(
         f"solve_transient: unknown time_scheme '{time_scheme}'. Use {', '.join(TIME_SCHEMES)}."
     )
+
+
+#: The step controls of solve_transient, by the value of ``by`` of its ``step_control``.
+STEP_CONTROLS = ("error", "iterations", "fixed", "Courant")
+
+
+def _step_control_by(step_control) -> str | None:
+    """The value of ``by`` of the ``step_control`` of solve_transient, a mapping that holds the key
+    ``by`` alone, or None when it is not given."""
+    if step_control is None:
+        return None
+    if not isinstance(step_control, dict) or set(step_control) != {"by"}:
+        raise InputError(
+            "solve_transient: step_control is a mapping {'by': ...}, with by one of "
+            f"{', '.join(STEP_CONTROLS)}. Its settings, such as error_tolerance and "
+            f"target_iterations, are keywords of solve_transient, not {step_control!r}."
+        )
+    by = step_control["by"]
+    if by not in STEP_CONTROLS:
+        raise InputError(
+            f"solve_transient: unknown step_control by '{by}'." + suggestion(str(by), STEP_CONTROLS)
+        )
+    return by
 
 
 def _transient_options(end_time: float, time_step: float, **given) -> _core.TransientOptions:
@@ -115,7 +149,7 @@ def _transient_options(end_time: float, time_step: float, **given) -> _core.Tran
     Problem.h)."""
     transient = _core.TransientOptions()
     transient.end_time = end_time
-    transient.dt = time_step
+    transient.time_step = time_step
     for name, value in given.items():
         if value is not None:
             setattr(transient, name, value)
@@ -200,10 +234,8 @@ def _solver_options(**kwargs) -> _core.SolverOptions:
             continue
         if key not in known:
             raise TypeError(f"Unknown solver option '{key}'." + suggestion(key, known))
-        if key == "petsc_options":
+        if key == "PETSc_options":
             value = _petsc_option_string(value)
-        if key == "nonlinear_solver" and isinstance(value, str):
-            value = value.lower()
         setattr(options, key, value)
     return options
 
@@ -343,7 +375,7 @@ class Problem:
         such a flow takes DMCDM, which solves it too.  The method is fixed
         once the physics are built, at the first solve, so a flow added after
         it needs the method given.
-    coordinates:
+    coordinate_system:
         ``"cartesian"``, ``"axisymmetric"`` (the integrals carry the factor
         :math:`2 \\pi r`, with :math:`r` the first coordinate), or
         ``"spherical"`` (factor :math:`4 \\pi r^2`, one-dimensional meshes).
@@ -371,7 +403,7 @@ class Problem:
         self,
         mesh,
         method: str = "automatic",
-        coordinates: str = "cartesian",
+        coordinate_system: str = "cartesian",
         distributed: bool | None = None,
         partitioner: str = "automatic",
         gather_scatter: str = "petsc",
@@ -393,13 +425,15 @@ class Problem:
             options = _core.DistributedOptions()
             options.partitioner = partitioner
             options.gather_scatter = gather_scatter
-            self._parallel = _core.DistributedProblem(mesh, method.lower(), coordinates, options)
+            self._parallel = _core.DistributedProblem(
+                mesh, method.lower(), coordinate_system, options
+            )
             self._problem = self._parallel.local()
             _CREATED[0] += 1
             weakref.finalize(self, _keep_for_collective_destruction, _CREATED[0], self._parallel)
             mesh = self._problem.mesh
         else:
-            self._problem = _core.Problem(mesh, method.lower(), coordinates)
+            self._problem = _core.Problem(mesh, method.lower(), coordinate_system)
             self._parallel = _SerialParallel(self._problem)
         self._mesh = mesh
         self._objects: list = []  # keeps Python-defined objects alive
@@ -408,9 +442,14 @@ class Problem:
         # True while the solution is a converged steady solution of the model as it stands.
         self._steady_solution = False
         self._couplings: dict = {}
+        # The names of the functions of add_function, which a formula of a physics names.
+        self._function_names: set = set()
         # The velocity that a run continued from another mesh starts from (set_gathered_velocities).
         self._continued_velocity: dict = {}
-        self.coordinates = coordinates
+        # The input that a full report shows in place of the objects: the text of the input tree
+        # of dualmesh.Problem, which builds this problem (console.input_report), or None.
+        self._input_report: str | None = None
+        self.coordinate_system = coordinate_system
 
     @property
     def method(self) -> str:
@@ -460,7 +499,7 @@ class Problem:
     # ---- definition ------------------------------------------------------
     def _set_initial_velocity(self, time: float) -> None:
         """The initial velocity of the second-order variables: the one given by
-        set_gathered_velocities, else that of the initial_condition of their physics (at rest
+        set_gathered_velocities, else that of the initial conditions of their physics (at rest
         without one).  A run that continues another of the same problem keeps the velocity it
         reached."""
         names = list(self._problem.variable_names())
@@ -560,6 +599,7 @@ class Problem:
     def add_function(self, name: str, function) -> None:
         """Register a named function of ``(x, y, z, t)`` (or a constant)."""
         self._problem.add_function(name, function)
+        self._function_names.add(name)
 
     def _add(self, adder, object_or_type, kwargs):
         if isinstance(object_or_type, str):
@@ -621,7 +661,7 @@ class Problem:
     def add_property(self, property_type, **parameters):
         """Add a property object: an object that computes named properties at
         the integration points of its blocks (e.g., a thermal conductivity,
-        a stress or the cross sections of a region), which the physics, the
+        a stress or the cross sections of a block), which the physics, the
         kernels and the expressions read by name::
 
             problem.add_property(
@@ -651,20 +691,32 @@ class Problem:
         to its equations, and which a coupling takes to name it::
 
             heat = problem.add_physics(
-                "heat_conduction", thermal_conductivity=20.0, heat_source=1.0e6
+                "heat_conduction", thermal_conductivity=20.0, volumetric_heat_source=1.0e6
             )
             heat.add_boundary_condition("temperature = 40", boundary="left")
+
+        A text given to a parameter with a unit is a formula of the model
+        language of the case files, whose dimension is checked against the
+        unit: a bare number is a value in SI units, and a number in square
+        brackets with its unit, such as ``[1 MW/m^3]``, is converted to SI
+        (:mod:`dualmesh.physics.formulas`).
         """
         instance = create_physics(physics, unique_name(physics, self._physics), parameters)
         if not isinstance(instance, Physics):
             raise InputError(f"'{physics}' is a coupling. Add it with add_coupling.")
         instance._attach(self)
         if not self._method_given:
-            method = problem_method([*self._physics.values(), instance])
+            method = problem_method(
+                [
+                    p.formulation
+                    for p in (*self._physics.values(), instance)
+                    if p.type_name == "fluid_dynamics"
+                ]
+            )
             if method != self.method:
                 if any(p._built for p in self._physics.values()):
                     raise InputError(
-                        f"{physics}: the problem took {self.method} when it was first solved, before this physics was added. Give method='{method}' to dualmesh.Problem."
+                        f"{physics}: the problem took {self.method} when it was first solved, before this physics was added. Give method='{method}' to dualmesh.engine.Problem."
                     )
                 self._problem.set_method(method.lower())
         self._physics[instance.name] = instance
@@ -676,9 +728,7 @@ class Problem:
         ``nonisothermal_flow`` (``dualmesh list --category coupling``)::
 
             heat = problem.add_physics("heat_conduction", thermal_conductivity=20.0)
-            solid = problem.add_physics(
-                "solid_mechanics", youngs_modulus=200.0e9, poissons_ratio=0.3
-            )
+            solid = problem.add_physics("solid_mechanics", Young_modulus=200.0e9, Poisson_ratio=0.3)
             problem.add_coupling(
                 "thermal_expansion",
                 heat_conduction=heat,
@@ -699,6 +749,7 @@ class Problem:
             raise InputError(
                 f"{coupling}: add the couplings before the problem is solved or initialised."
             )
+        instance._lower_formulas(problem_context(self))
         instance._apply(self)
         self._couplings[name] = instance
         return instance
@@ -745,13 +796,13 @@ class Problem:
             _destroy_collectively()
 
     # ---- solving ---------------------------------------------------------
-    def solve(self, report: str = "full", output=None, **options) -> SolveResult:
+    def solve(self, report: str = "summary", output=None, **options) -> SolveResult:
         r"""Solve the steady problem.
 
-        ``report`` sets what the solve prints: ``"full"`` (the default: the
-        problem with every parameter, the defaults marked, the Newton
-        iterations and the result), ``"summary"`` (one line that names the
-        solve, then the result) or ``"none"``.  ``output`` is an
+        ``report`` sets what the solve prints: ``"summary"`` (the default: the
+        header of the run, the summary of the solve and its results),
+        ``"full"`` (also the problem with every parameter, the defaults marked,
+        and the Newton iterations) or ``"none"``.  ``output`` is an
         :class:`~dualmesh.Output` group: the solve writes the fields once, at
         the end.  Default None: the solve writes no file.
 
@@ -765,23 +816,23 @@ class Problem:
         setting for it.  ``result.history`` records each step.
 
         Keyword arguments are solver options: ``nonlinear_solver`` (``"Newton"``,
-        ``"Picard"``, or ``"linear"``), ``max_iterations``, ``relative_tolerance``
+        ``"Picard"``, or ``"linear"``), ``maximum_iterations``, ``relative_tolerance``
         (each equation against the size of its own terms), ``relaxation`` (the
         acceleration parameter of direct iteration), ``line_search``
         (``"automatic"``, the default, which is backtracking when the limited
         advection scheme is used, whose limiter has kinks on which the full
         Newton step can cycle, and none otherwise; ``"none"``; or
         ``"backtracking"``, which halves a Newton step until the scaled
-        residual falls) and ``max_line_search_steps``
-        (default ${max_line_search_steps}), ``linear_tolerance`` (the relative tolerance of an
-        iterative linear solve), ``petsc_options`` (PETSc's options, as a
+        residual falls) and ``maximum_line_search_steps``
+        (default ${maximum_line_search_steps}), ``linear_tolerance`` (the relative tolerance of an
+        iterative linear solve), ``PETSc_options`` (PETSc's options, as a
         string or a dictionary) and ``error_on_divergence``.
         :doc:`/user_guide/solving` explains every option and its default.
 
         SNES, the nonlinear solver of PETSc, runs the iteration, and PETSc
         solves its linear systems, the same way in a serial problem and in a
         distributed one (see the parameter ``distributed`` of the class).
-        Without ``petsc_options``, the solver factorises the system directly
+        Without ``PETSc_options``, the solver factorises the system directly
         where that is cheap, which is always in one dimension, up to
         :math:`10^5` unknowns in two and up to 4000 in three.  A larger flow
         takes flexible GMRES with the least squares commutator, a solid GMRES
@@ -792,7 +843,7 @@ class Problem:
         iteration does not converge, the direct factorisation follows.
         Options that start with ``-snes_`` go to SNES, and the others replace
         this choice with PETSc's own options of the linear solver, for
-        example ``petsc_options="-ksp_type preonly -pc_type lu"``.  Two options of
+        example ``PETSc_options="-ksp_type preonly -pc_type lu"``.  Two options of
         dualmesh choose a split that PETSc cannot name:
         ``-dualmesh_schur lsc``, ``pcd`` or ``pressure_mass`` splits a flow
         with that approximation of the Schur complement, and
@@ -811,7 +862,7 @@ class Problem:
         if self._postprocessors.postprocessors:
             self._postprocessors.evaluate(self, self.time)
         files = self._write_fields(output) if output is not None else []
-        self._report_end(level, self._solve_summary(result, time.perf_counter() - start), files)
+        self._report_end(level, solve_report(result, time.perf_counter() - start), files)
         return result
 
     solve = _with_defaults(solve, _core.SolverOptions())
@@ -837,7 +888,7 @@ class Problem:
         return self._problem.objective_value(variable, boundary)
 
     def sensitivities(
-        self, objective, parameters, report: str = "full", **options
+        self, objective, parameters, report: str = "summary", **options
     ) -> SensitivityResult:
         """The derivative of an objective of the solution with respect to named
         parameters, by one adjoint solve.
@@ -889,38 +940,39 @@ class Problem:
             variable, boundary, list(parameters), _solver_options(**options)
         )
         result = SensitivityResult(objective=(boundary, variable), values=dict(values))
-        self._report_end(level, f"{result.summary()}\n  ({time.perf_counter() - start:.2f} s)")
+        wall_time = quantities([["wall time", f"{time.perf_counter() - start:.2g}", "s"]])
+        self._report_end(level, f"{result.summary()}\n{section('Solve', wall_time)}")
         return result
 
     # ---- reports and files of the solves ------------------------------------
-    def _report_start(self, level: str, study: str, detail: str = "") -> None:
-        """The start of the report of a study: the problem in full, or one line that names it."""
+    def _report_start(self, level: str, study: str) -> None:
+        """The start of the report of a study: its header, and in full the input that built the
+        problem, or the objects of the problem."""
+        # A study that ended in an error leaves the options of its solvers unchecked.
+        _core.clear_unread_options()
+        if level == "none":
+            return
+        print(header(study, self))
         if level == "full":
-            print(header(study))
-            print(self.summary(), flush=True)
-        elif level == "summary":
-            print(
-                f"dualmesh {study}: {self.num_global_dofs} unknowns, method {self.method}{detail}",
-                flush=True,
-            )
+            print(self._input_report or self.summary())
+        print(end="", flush=True)
 
-    def _report_end(self, level: str, summary: str, files: Sequence[str] = ()) -> None:
-        """The end of the report of a study: its result, and the files it wrote in full."""
+    def _report_end(
+        self, level: str, summary: str, files: Sequence[str] = (), steady: bool = True
+    ) -> None:
+        """The end of a study: a PETSc option that no solver of the study read changed nothing,
+        so it is refused, and the report then gives the summary of the study and its results,
+        the post-processors at the end and the files it wrote."""
+        _core.refuse_unread_options()
         if level == "none":
             return
         # The progress lines of the library come before the result.
         _core.flush_output()
         print(summary)
-        if level == "full":
-            for path in files:
-                print(f"  wrote {path}")
-
-    def _solve_summary(self, result, wall_time: float) -> str:
-        """The outcome of a steady or transient solve, with the table of the post-processors."""
-        text = solve_report(result, wall_time)
-        if self._postprocessors.postprocessors:
-            text += f"\nPost-processors\n{self.postprocessor_table()}"
-        return text
+        table = self.postprocessor_table() if self._postprocessors.postprocessors else None
+        results = results_report(table, files, steady)
+        if results:
+            print(results)
 
     def _check_output(self, output, steady: bool):
         """Check an Output group of a solve, or the Series of a transient run that goes on."""
@@ -932,11 +984,12 @@ class Problem:
                 f"The output of a solve is a dualmesh.Output group, not {type(output).__name__}."
             )
         if steady and any(
-            value is not None for value in (group.times, group.interval, group.step_interval)
+            value is not None for value in (group.times, group.time_interval, group.step_interval)
         ):
             raise InputError(
-                "Output: a steady solve writes the fields once, at the end. Remove times, interval and step_interval."
+                "Output: a steady solve writes the fields once, at the end. Remove times, time_interval and step_interval."
             )
+
         if group.fields is not None:
             names = [self._problem.variable_name(i) for i in range(self._problem.num_variables)]
             for name in group.fields:
@@ -980,31 +1033,31 @@ class Problem:
         if dynamic:
             self._set_initial_velocity(start_time)
             if time_scheme is not None:
-                if time_scheme not in ("generalized_alpha", "Newmark"):
+                if time_scheme not in SECOND_ORDER_SCHEMES:
                     raise InputError(
                         f"solve_transient: a problem with inertia takes the time_scheme 'generalized_alpha' or 'Newmark', not '{time_scheme}'."
                     )
-                transient.second_order_scheme = time_scheme
+                transient.time_scheme = time_scheme
         elif time_scheme is not None:
-            transient.theta = _theta_of(time_scheme)
+            transient.time_scheme = _scheme_name(time_scheme)
         if spectral_radius is not None:
-            if not dynamic or transient.second_order_scheme != "generalized_alpha":
+            if not dynamic or time_scheme not in (None, "generalized_alpha"):
                 raise InputError(
                     "solve_transient: spectral_radius is the damping of the time_scheme 'generalized_alpha'."
                 )
             transient.spectral_radius = float(spectral_radius)
 
-    def _set_restart(self, transient, restart, group) -> float:
+    def _set_restart(self, transient, restart_file, group) -> float:
         """Continues the run of a checkpoint: its time, its state and the history of its
         post-processors. It returns the time of the checkpoint."""
         if group is not None and group.step_interval is not None:
             raise InputError(
-                "Output: a restart numbers its files by the output times of the original run, so it takes times or interval, and no step_interval."
+                "Output: a restart numbers its files by the output times of the original run, so it takes times or time_interval, and no step_interval."
             )
-        restart = str(restart)
-        restart_time = _core.checkpoint_time(restart, self.is_distributed)[0]
-        transient.restart_file = restart
-        history = restart + ".postprocessors.json"
+        restart_file = str(restart_file)
+        restart_time = _core.checkpoint_time(restart_file, self.is_distributed)[0]
+        transient.restart_file = restart_file
+        history = restart_file + ".postprocessors.json"
         if self._postprocessors.postprocessors and os.path.exists(history):
             self._postprocessors.load_json(history)
         return restart_time
@@ -1062,7 +1115,7 @@ class Problem:
         group = series.output
         files = []
         # Output by steps writes the last step too, unless the run stopped before its end, as
-        # max_steps makes it. A restart takes no output by steps, so start_time is the start of
+        # maximum_steps makes it. A restart takes no output by steps, so start_time is the start of
         # the step loop of the library.
         last = series.times[max(series.times)] if series.times else None
         if (
@@ -1084,19 +1137,19 @@ class Problem:
         time_scheme: str | None = None,
         spectral_radius: float | None = None,
         output=None,
-        report: str = "full",
-        time_stepper: str | None = None,
-        courant_number: float | None = None,
-        min_time_step: float | None = None,
-        max_time_step: float | None = None,
+        report: str = "summary",
+        step_control: dict | None = None,
+        Courant_number: float | None = None,
+        minimum_time_step: float | None = None,
+        maximum_time_step: float | None = None,
         growth_factor: float | None = None,
         cutback_factor: float | None = None,
         error_tolerance: float | None = None,
-        optimal_iterations: int | None = None,
+        target_iterations: int | None = None,
         iteration_window: int | None = None,
-        max_rejected_steps: int | None = None,
-        max_steps: int | None = None,
-        restart: str | None = None,
+        maximum_rejected_steps: int | None = None,
+        maximum_steps: int | None = None,
+        restart_file: str | None = None,
         **options,
     ) -> SolveResult:
         r"""March the solution forward in time.
@@ -1126,17 +1179,17 @@ class Problem:
         ----------
         end_time, time_step, start_time:
             The interval to cover and the first step.  The ``"fixed"``
-            stepper keeps ``time_step`` throughout.  ``start_time`` defaults
+            step control keeps ``time_step`` throughout.  ``start_time`` defaults
             to ${start_time} s.
         time_scheme:
             ``"backward_Euler"`` (stable for every step), ``"Crank-Nicolson"``
             or ``"forward_Euler"``, with the default ``"${time_scheme}"``.  A
             problem with inertia (a ``density`` of ``solid_mechanics``, or an
-            ``m`` of ``general_form_PDE``) takes ``"generalized_alpha"`` (the
+            ``inertia`` of ``general_form_PDE``) takes ``"generalized_alpha"`` (the
             method of Chung and Hulbert, second order, with damping of the
             modes the mesh cannot resolve) or ``"Newmark"`` (the average
             acceleration rule: second order, without numerical damping, energy
-            conserved), with the default ``"${second_order_scheme}"``.  Its
+            conserved), with the default ``"${inertia_time_scheme}"``.  Its
             first-order equations take the theta method with
             :math:`\theta = 1 - \alpha_f`.
         spectral_radius:
@@ -1146,17 +1199,18 @@ class Problem:
         output:
             An :class:`~dualmesh.Output` group: the files, the output times,
             the fields and the formats.  The time steps land on the output
-            times of ``times`` and ``interval``, and ``step_interval`` writes
+            times of ``times`` and ``time_interval``, and ``step_interval`` writes
             every that many accepted steps.  A transient study also writes a ParaView collection
             (``.pvd``) of its ``.vtu`` files, which ParaView opens as one time
             series.  Default None: the study writes no file.
         report:
-            What the study prints: ``"full"`` (the default: the problem with
-            every parameter, the defaults marked, a line for each time step
-            and the result), ``"summary"`` (one line that names the study,
-            then the result) or ``"none"``.
-        time_stepper:
-            The default is ``"${time_stepper}"``.
+            What the study prints: ``"summary"`` (the default: the header of
+            the run, the summary of the study and its results), ``"full"``
+            (also the problem with every parameter, the defaults marked, and a
+            line for each time step) or ``"none"``.
+        step_control:
+            The control of the step, ``{"by": ...}``.  The default is
+            ``{"by": "${step_control_by}"}``.
 
             ``"error"`` chooses the step from an estimate of the
             local truncation error of the variables with a time derivative.  A
@@ -1186,30 +1240,30 @@ class Problem:
             ``end_time``.  A study of the convergence in the step needs such a
             ``time_step``.
 
-            ``"iteration"`` chooses the step from how hard the nonlinear solver
+            ``"iterations"`` chooses the step from how hard the nonlinear solver
             worked.  A step that converged in fewer than
-            ``optimal_iterations - iteration_window`` iterations is followed by
+            ``target_iterations - iteration_window`` iterations is followed by
             a larger one, a step that needed more than
-            ``optimal_iterations + iteration_window`` by a smaller one, and a
+            ``target_iterations + iteration_window`` by a smaller one, and a
             step that failed to converge is discarded and retried.  It costs
             nothing beyond the solve and suits a problem whose difficulty lies
             in the nonlinearity.
 
-            ``"cfl"`` keeps the Courant number of a flow advanced by the
+            ``"Courant"`` keeps the Courant number of a flow advanced by the
             projection time integration (``time_integration="projection"`` of
-            ``fluid_dynamics``) at ``courant_number``: each step is the one
+            ``fluid_dynamics``) at ``Courant_number``: each step is the one
             that gives that Courant number at the velocity of the step before,
             grown by at most ``growth_factor``.
-        courant_number:
-            The Courant number the ``"cfl"`` stepper aims for,
+        Courant_number:
+            The Courant number the ``"Courant"`` step control aims for,
             :math:`\Delta t \max_e |\mathbf{v}| / h_e` over the nodes of every
             element :math:`e`, with :math:`\mathbf{v}` the velocity and :math:`h_e`
-            the size of the element.  Default ${courant_number}.
-        min_time_step, max_time_step:
-            Bounds on the step.  A run that has to go below ``min_time_step``
+            the size of the element.  Default ${Courant_number}.
+        minimum_time_step, maximum_time_step:
+            Bounds on the step.  A run that has to go below ``minimum_time_step``
             is reported as a failure.  Zero means ``time_step`` divided by one
             million, and the whole interval, respectively.  Default
-            ${dt_min} and ${dt_max}.
+            ${minimum_time_step} and ${maximum_time_step}.
         growth_factor, cutback_factor:
             The most the step may grow between accepted steps, and the factor
             applied after a step whose nonlinear solve failed.  Default
@@ -1222,18 +1276,19 @@ class Problem:
             largest it has reached in the run, and the components of a
             velocity or a displacement share one scale.  Default
             ${error_tolerance}.
-        optimal_iterations, iteration_window:
-            The iteration count the ``"iteration"`` stepper aims for, and the
+        target_iterations, iteration_window:
+            The iteration count the ``"iterations"`` step control aims for, and the
             half-width of the band around it inside which the step is left
-            alone.  Default ${optimal_iterations} and ${iteration_window}.
-        max_rejected_steps:
+            alone.  Default ${target_iterations} and ${iteration_window}.
+        maximum_rejected_steps:
             How many times in a row a step may be rejected before the run is
-            declared a failure.  Default ${max_rejected_steps}.
-        max_steps:
+            declared a failure.  Default ${maximum_rejected_steps}.
+        maximum_steps:
             Stop after this many accepted steps, at the time they reach, with
-            ``result.next_time_step`` the step the stepper chose to take next.
-            Zero means no limit.  Default ${max_steps}.
-        restart:
+            ``result.next_time_step`` the step the step control chose to take next.
+            Zero means no limit.  Default ${maximum_steps}.
+        restart_file:
+
             A checkpoint (the ``.chk`` file of an :class:`~dualmesh.Output` group with ``checkpoint_interval``) to continue from: the run starts at its time, with its step size, its solution, the history of its material and the history of its post-processors, on any number of processes.
             ``start_time`` stays the start of the original run, so that the output times and the file numbers continue those of the original run.
         **options:
@@ -1252,21 +1307,31 @@ class Problem:
             checkpoint or goes on from the state that the last run reached,
             which start from that state as it is.
         """
+        by = _step_control_by(step_control)
+        if by == "Courant" and not any(
+            getattr(physics, "time_integration", None) == "projection"
+            for physics in self._physics.values()
+        ):
+            raise InputError(
+                "solve_transient: the Courant number is that of a flow advanced by the projection "
+                "time integration, so step_control 'Courant' needs fluid_dynamics with "
+                "time_integration='projection'."
+            )
         transient = _transient_options(
             end_time,
             time_step,
             start_time=start_time,
-            time_stepper=time_stepper,
-            courant_number=courant_number,
-            dt_min=min_time_step,
-            dt_max=max_time_step,
+            step_control=by,
+            Courant_number=Courant_number,
+            minimum_time_step=minimum_time_step,
+            maximum_time_step=maximum_time_step,
             growth_factor=growth_factor,
             cutback_factor=cutback_factor,
             error_tolerance=error_tolerance,
-            optimal_iterations=optimal_iterations,
+            target_iterations=target_iterations,
             iteration_window=iteration_window,
-            max_rejected_steps=max_rejected_steps,
-            max_steps=None if max_steps is None else int(max_steps),
+            maximum_rejected_steps=maximum_rejected_steps,
+            maximum_steps=None if maximum_steps is None else int(maximum_steps),
         )
         start_time = transient.start_time
         self._build_physics()
@@ -1277,7 +1342,9 @@ class Problem:
             None if output is None else output if isinstance(output, Series) else Series(output)
         )
         group = None if series is None else series.output
-        restart_time = None if restart is None else self._set_restart(transient, restart, group)
+        restart_time = (
+            None if restart_file is None else self._set_restart(transient, restart_file, group)
+        )
         files: list[str] = []
         actions = []  # Called after every accepted step, after the post-processors
         if group is not None:
@@ -1285,9 +1352,9 @@ class Problem:
             self._set_checkpoint(transient, group)
         self._report_start(level, "transient solve")
         start = time.perf_counter()
-        if self._postprocessors.postprocessors and restart is None:
+        if self._postprocessors.postprocessors and restart_file is None:
             self.time = start_time
-            self._postprocessors.evaluate(self, start_time)
+            self._postprocessors.evaluate(self, start_time, before_solve=True)
         self._step_actions = actions
         self._install_step_callback()
         options["_progress"] = level == "full"
@@ -1303,55 +1370,59 @@ class Problem:
             self._install_step_callback()
         if group is not None:
             files.extend(self._finish_output(series, start_time, end_time))
-        self._report_end(level, self._solve_summary(result, time.perf_counter() - start), files)
+        self._report_end(
+            level, solve_report(result, time.perf_counter() - start), files, steady=False
+        )
         return result
 
     solve_transient = _with_defaults(
         solve_transient,
         _core.TransientOptions(),
-        time_scheme={t: n for n, t in TIME_SCHEMES.items()}[_core.TransientOptions().theta],
+        time_scheme=TIME_SCHEMES[0],
+        inertia_time_scheme=SECOND_ORDER_SCHEMES[0],
+        step_control_by=_core.TransientOptions().step_control,
     )
 
     @_changes_model
     def solve_eigenvalue(
         self,
-        num_modes: int = 1,
+        count: int = 1,
         near: float = 0.0,
-        tolerance: float = 1.0e-10,
-        report: str = "full",
+        relative_tolerance: float = 1.0e-10,
+        report: str = "summary",
         output=None,
     ):
         """Compute eigenvalues and modes of the problem (see :mod:`dualmesh.modes`).
 
         Every field varies in time as :math:`\\hat{u}\\, e^{-\\lambda t}`, so the time derivatives define the eigenvalue :math:`\\lambda`, and the expressions may also use the symbol ``eigenvalue``, at most quadratically.
-        The study returns the ``num_modes`` eigenvalues closest to ``near``, with their modes, in an :class:`~dualmesh.modes.EigenmodesResult`, and leaves the first mode in the solution.
+        The study returns the ``count`` eigenvalues closest to ``near``, with their modes, in an :class:`~dualmesh.modes.EigenmodesResult`, and leaves the first mode in the solution.
         A vibration, whose only time term is a second time derivative and in which no term uses ``eigenvalue``, has the eigenvalues :math:`\\lambda = i \\omega`, and ``near`` is then the angular frequency :math:`\\omega` (1/s) that the modes are closest to.
-        ``tolerance`` is the relative tolerance of the Arnoldi iteration.
+        ``relative_tolerance`` is the relative tolerance of the Arnoldi iteration.
 
-        ``report`` sets what the study prints: ``"full"`` (the default: the problem with every parameter, the defaults marked, and the result), ``"summary"`` (one line that names the study, then the result) or ``"none"``.
+        ``report`` sets what the study prints: ``"summary"`` (the default: the header of the run and the result), ``"full"`` (also the problem with every parameter, the defaults marked) or ``"none"``.
         ``output`` is an :class:`~dualmesh.Output` group: the study writes the first mode once, at the end.
         Default None: no file."""
         level = report_level(report, "Problem.solve_eigenvalue")
         output = self._check_output(output, steady=True)
         self._build_physics()
-        self._report_start(level, "eigenvalue study", f", shift-invert Arnoldi near {near:g}")
-        result = solve_modes(self, num_modes=num_modes, near=near, tolerance=tolerance)
+        self._report_start(level, "eigenvalue study")
+        result = solve_modes(self, count=count, near=near, relative_tolerance=relative_tolerance)
         files = self._write_fields(output) if output is not None else []
         self._report_end(level, result.summary(), files)
         return result
 
-    def solve_buckling(self, num_modes: int = 1, report: str = "full"):
+    def solve_buckling(self, count: int = 1, report: str = "summary"):
         """Linear buckling about the solved state: (K + lambda K_sigma) x = 0, with K the
         stiffness of the undeformed body and K_sigma the geometric stiffness of the stresses of
         the solve before it, so that ``load_factors`` are the multiples of that load at which
-        the body buckles.  The geometric stiffness is that of the geometrically nonlinear
-        equations, so the solid takes ``large_deformation`` (a continuum) or ``von_karman``
-        (a plate or a beam).  Returns a :class:`~dualmesh.modes.BucklingResult`; the solution
-        is left as it was."""
+        the body buckles.  ``count`` is the number of buckling modes.  The geometric stiffness
+        is that of the geometrically nonlinear equations, so the solid takes the kinematics
+        ``finite`` (a continuum) or ``von_Karman`` (a plate or a beam).  Returns a
+        :class:`~dualmesh.modes.BucklingResult` and leaves the solution as it was."""
         level = report_level(report, "Problem.solve_buckling")
         self._build_physics()
         self._report_start(level, "buckling study")
-        result = solve_buckling(self, num_modes=num_modes)
+        result = solve_buckling(self, count=count)
         self._report_end(level, result.summary())
         return result
 
@@ -1379,15 +1450,20 @@ class Problem:
         self._problem.set_time_step_callback(step)
 
     # ---- post-processors -------------------------------------------------------
-    def add_postprocessor(self, postprocessor_type: str, name: str, **parameters):
+    def add_postprocessor(self, name: str, **definition):
         """Add a post-processor, a scalar computed from the solution after every
-        steady solve and every accepted time step: ``integral``, ``average``,
-        ``point_value``, ``maximum``, ``minimum``, the von Mises stress at a point
-        ``von_mises_stress_point_value``, the flows through a
-        boundary ``heat_flow``, ``reaction_force``, ``force``, ``flow_rate``
-        and ``boundary_flux``, or ``kernel_boundary_flux`` (see
-        :mod:`dualmesh.postprocessors`)."""
-        pp = create_postprocessor(postprocessor_type, name, **parameters)
+        steady solve and every accepted time step.  ``definition`` holds one
+        reduction with the quantity it reduces, and the place it needs:
+        ``integral``, ``average``, ``maximum`` or ``minimum`` of a field or a
+        property, ``value`` at a ``point``, the ``flow`` of a flux through a
+        ``boundary``, or ``kernel_boundary_flux`` of one kernel through a
+        ``boundary`` (see :mod:`dualmesh.postprocessors`)::
+
+            problem.add_postprocessor("peak_temperature", maximum="temperature")
+            problem.add_postprocessor("heat_out", flow="heat_flux", boundary="left")
+        """
+        pp = create_postprocessor(name, **definition)
+
         self._postprocessors.add(pp)
         self._install_step_callback()
         return pp
@@ -1414,7 +1490,10 @@ class Problem:
         of the problem (2 pi r for axisymmetric, 4 pi r^2 for spherical)."""
         if self._domain_volume is None:
             probe = Problem(
-                self._mesh, method="fem", coordinates=self.coordinates, distributed=False
+                self._mesh,
+                method="fem",
+                coordinate_system=self.coordinate_system,
+                distributed=False,
             )
             probe.add_variable("one")
             probe.set_values("one", numpy.ones(len(probe.node_coordinates())))
@@ -1437,7 +1516,10 @@ class Problem:
                     f"There is no block '{text}'. The blocks are {sorted(names.values())}."
                 )
             wanted.update(ids)
-        probe = Problem(self._mesh, method="fem", coordinates=self.coordinates, distributed=False)
+        probe = Problem(
+            self._mesh, method="fem", coordinate_system=self.coordinate_system, distributed=False
+        )
+
         volumes = probe.element_volumes()
         in_blocks = [block in wanted for _, _, block in self._mesh.cells()]
         return self._sum(float(numpy.sum(volumes[numpy.asarray(in_blocks, dtype=bool)])))
@@ -1707,7 +1789,7 @@ class Problem:
     def element_integrals(self, variable: str) -> numpy.ndarray:
         """The integral of a variable over every element (one value per
         element, with the coordinate factor of the problem), e.g., for the
-        average of a flux over a region."""
+        average of a flux over a block."""
         return numpy.asarray(self._problem.element_integrals(variable), dtype=float)
 
     def element_volumes(self) -> numpy.ndarray:
@@ -1834,7 +1916,7 @@ class Problem:
         return problem_report(self, parameters=parameters)
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"<dualmesh.Problem method={self.method} {self._mesh.num_nodes} nodes>"
+        return f"<dualmesh.engine.Problem method={self.method} {self._mesh.num_nodes} nodes>"
 
 
 @dataclass
@@ -1870,7 +1952,9 @@ class SensitivityResult(ResultTables):
         }
 
     def summary(self) -> str:
-        return self.tables["sensitivities"].format()
+        table = self.tables["sensitivities"]
+        rows = Table(table.names, table.units, table.rows).format()
+        return section(f"Sensitivities of the {self.description()}", rows)
 
     def __str__(self) -> str:
         return self.summary()

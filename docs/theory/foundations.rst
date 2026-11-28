@@ -302,7 +302,7 @@ coordinate system.  In axisymmetric and spherical coordinates, the radius
      - a radial mesh in one dimension
 
 You choose the system with the ``coordinates`` argument of
-:class:`dualmesh.Problem`, or with the ``coordinate_system`` key of the mesh
+:class:`dualmesh.engine.Problem`, or with the ``coordinate_system`` key of the mesh
 section of the input, which takes ``cartesian`` and ``axisymmetric``.  With the factor, an integral over an :math:`(r, z)` mesh is the
 integral over the body of revolution, and an integral over a radial mesh in
 axisymmetric coordinates is the integral per unit length of the cylinder.  The

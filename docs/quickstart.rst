@@ -2,7 +2,7 @@ Quickstart
 ==========
 
 This page solves one heat conduction problem twice: from a case file with the
-command ``dualmesh run``, and from Python with :class:`dualmesh.problem`.  It
+command ``dualmesh run``, and from Python with :class:`dualmesh.Problem`.  It
 assumes that you installed the package as :doc:`installation` describes.
 
 The problem
@@ -64,7 +64,7 @@ Solve from a case file
             ambient_temperature: 300 K
       postprocessors:
         heat_to_air:
-          boundary_flux: heat_flux
+          flow: heat_flux
           boundary: right
       output:
         file: slab
@@ -115,7 +115,8 @@ The same case in Python is one call per section:
    import dualmesh
    import numpy
 
-   slab = dualmesh.problem(mesh={"segment": {"length": "0.1 m", "cells": 10}})
+   slab = dualmesh.Problem()
+   slab.mesh(segment={"length": "0.1 m", "cells": 10})
    slab.physics("heat_conduction")
    slab.properties(thermal_conductivity="45 W/(m*K)")
    slab.boundary_conditions("left", temperature="400 K")
@@ -123,7 +124,7 @@ The same case in Python is one call per section:
        "right",
        convection={"heat_transfer_coefficient": "250 W/(m^2*K)", "ambient_temperature": "300 K"},
    )
-   slab.postprocessor("heat_to_air", boundary_flux="heat_flux", boundary="right")
+   slab.postprocessors("heat_to_air", flow="heat_flux", boundary="right")
    slab.output(file="slab", fields=["temperature"])
    solution = slab.solve()
 
@@ -142,15 +143,15 @@ prints:
    cooled face: 364.29 K
 
 Each call checks its own section, so a misspelled key or a wrong unit fails at
-the line that gives it.  :meth:`~dualmesh.problem.solve` returns a
+the line that gives it.  :meth:`~dualmesh.Problem.solve` returns a
 :class:`dualmesh.results`, which holds the fields by name, with the
 coordinates of their nodes in metres, and the post-processors in the units of
 the International System of Units (SI).
 ``solve(report="none")`` solves without printing.
 
 The two forms build the same input.  ``slab.to_YAML("slab.yaml")`` writes the
-problem as a case file, and ``dualmesh.problem.from_file("slab.yaml")`` reads a
-case file into a problem that you can change and solve from Python.
+problem as a case file, and ``dualmesh.Problem("slab.yaml")`` reads a case file
+into a problem that you can change and solve from Python.
 
 Next steps
 ----------

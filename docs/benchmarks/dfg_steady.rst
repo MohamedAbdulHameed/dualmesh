@@ -40,7 +40,9 @@ Gmsh [Gmsh2009]_ meshes the channel in triangles, graded from the size
 sets ``inlet``, ``outlet``, ``walls`` and ``cylinder``.  The Laplacian form of
 the viscous term makes the do-nothing condition the natural condition, so the
 outflow needs no condition.  ``flow.force`` gives the force of the fluid on the
-cylinder from the reactions of its prescribed velocities.  Run from the root of
+cylinder from the reactions of its prescribed velocities.  The input has no
+postprocessor of the force of a fluid, so the setup builds the problem at the
+developer layer, :class:`dualmesh.engine.Problem`.  Run from the root of
 the repository, with Gmsh installed (``pip install gmsh``):
 
 .. code-block:: python
@@ -53,7 +55,7 @@ the repository, with Gmsh installed (``pip install gmsh``):
    import dfg_mesh
 
    mesh = dualmesh.read_mesh(str(dfg_mesh.build(0.005, "dfg.msh")))
-   problem = dualmesh.Problem(mesh, method="DMCDM")  # Or "FEM"
+   problem = dualmesh.engine.Problem(mesh, method="DMCDM")  # Or "FEM"
    flow = problem.add_physics(
        "fluid_dynamics",
        density=1.0,

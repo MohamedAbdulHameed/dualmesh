@@ -3,7 +3,9 @@
 # Each table holds these keys:
 #   unit         the unit in the International System of Units (SI). The dimension
 #                follows from it, so the file does not repeat it.
-#   shape        "scalar", "vector", "tensor" or "scalar_or_tensor".
+#   shape        "scalar", "vector", "tensor", "scalar_or_tensor", "list" (a list of values
+#                that is neither a vector nor a tensor, such as one modulus per branch)
+#                or "scalar_or_list".
 #   description  one line that says what the quantity is.
 #   ISO_name     the name in ISO 80000, only where it differs from the standard name.
 #                ISO is the International Organization for Standardization.
@@ -47,6 +49,46 @@ unit = "1"
 shape = "scalar"
 description = "crack indicator from 0 (intact) to 1 (broken)"
 
+[rotation]
+unit = "rad"
+shape = "vector"
+description = "rotation of a shell about the global axes"
+
+[section_rotation]
+unit = "rad"
+shape = "vector"
+description = "rotation of the normal of a plate or the cross-section of a beam, with the component x in the x-z plane and y in the y-z plane"
+
+[bending_moment]
+unit = "N*m"
+shape = "scalar"
+description = "bending moment of a beam section"
+
+[radial_bending_moment]
+unit = "N"
+shape = "scalar"
+description = "radial bending moment of a circular plate per unit length of the circumference"
+
+[contact_pressure]
+unit = "Pa"
+shape = "scalar"
+description = "normal pressure between two bodies in contact"
+
+[tangential_traction]
+unit = "Pa"
+shape = "scalar"
+description = "friction traction on the secondary surface of a contact"
+
+[normal_force]
+unit = "N"
+shape = "scalar"
+description = "reaction force along the normal at a node of a roller"
+
+[displacement_rate]
+unit = "m/s"
+shape = "vector"
+description = "time derivative of the displacement of a solid"
+
 # Derived results and internal state
 
 [heat_flux]
@@ -79,6 +121,61 @@ description = "plastic part of the strain"
 unit = "1"
 shape = "scalar"
 description = "accumulated plastic strain"
+
+[elastic_strain]
+unit = "1"
+shape = "tensor"
+description = "elastic part of the strain"
+
+[volumetric_strain]
+unit = "1"
+shape = "scalar"
+description = "trace of the strain, the relative change of volume"
+
+[thermal_strain]
+unit = "1"
+shape = "tensor"
+description = "strain of thermal expansion"
+
+[deformation_gradient]
+unit = "1"
+shape = "tensor"
+description = "gradient of the deformed position with respect to the reference position"
+
+[first_Piola_Kirchhoff_stress]
+unit = "Pa"
+shape = "tensor"
+description = "force per reference area"
+
+[Green_Lagrange_strain]
+unit = "1"
+shape = "tensor"
+description = "strain (F^T F - I)/2 of the deformation gradient F"
+
+[creep_rate]
+unit = "1/s"
+shape = "scalar"
+description = "rate of the equivalent creep strain"
+
+[creep_strain]
+unit = "1"
+shape = "tensor"
+description = "creep part of the strain"
+
+[equivalent_creep_strain]
+unit = "1"
+shape = "scalar"
+description = "accumulated creep strain"
+
+[back_stress]
+unit = "Pa"
+shape = "tensor"
+description = "sum of the back stresses of kinematic hardening"
+
+[fracture_driving_energy]
+unit = "J/m^3"
+shape = "scalar"
+description = "tensile elastic energy that drives phase-field damage"
 
 # Physical properties
 
@@ -131,7 +228,7 @@ ISO_name = "Poisson number"
 
 [shear_modulus]
 unit = "Pa"
-shape = "scalar"
+shape = "scalar_or_list"
 description = "elastic modulus in shear"
 
 [yield_stress]
@@ -155,6 +252,111 @@ unit = "J/kg"
 shape = "scalar"
 description = "fission energy released per unit mass of initial heavy metal"
 
+[elastic_stiffness]
+unit = "Pa"
+shape = "tensor"
+description = "the 6 x 6 stiffness matrix of an anisotropic elastic material, in Voigt order"
+
+[first_Lame_parameter]
+unit = "Pa"
+shape = "scalar"
+description = "Lame parameter lambda of an isotropic elastic material"
+
+[strain_energy]
+unit = "J/m^3"
+shape = "scalar"
+description = "elastic strain energy per unit volume of the stress-free state, or the name of a hyperelastic law"
+
+[Hill_coefficients]
+unit = "1"
+shape = "list"
+description = "the six coefficients F, G, H, L, M, N of Hill's anisotropic equivalent stress"
+
+[kinematic_hardening_moduli]
+unit = "Pa"
+shape = "list"
+description = "modulus of each back stress"
+
+[dynamic_recovery]
+unit = "1"
+shape = "list"
+description = "dynamic recovery of each back stress"
+
+[grain_size]
+unit = "m"
+shape = "scalar"
+description = "mean grain diameter of a polycrystal"
+
+[viscous_shear_moduli]
+unit = "Pa"
+shape = "list"
+description = "shear modulus of each Maxwell branch"
+
+[viscous_shear_times]
+unit = "s"
+shape = "list"
+description = "relaxation time of each shear branch"
+
+[viscous_bulk_moduli]
+unit = "Pa"
+shape = "list"
+description = "bulk modulus of each Maxwell branch"
+
+[viscous_bulk_times]
+unit = "s"
+shape = "list"
+description = "relaxation time of each bulk branch"
+
+[fracture_energy]
+unit = "J/m^2"
+shape = "scalar"
+description = "critical energy release rate, the work of separation per area"
+
+[phase_field_length]
+unit = "m"
+shape = "scalar"
+description = "length of the diffuse crack of phase-field fracture"
+
+[cohesive_strength]
+unit = "Pa"
+shape = "scalar"
+description = "largest traction of a cohesive zone"
+
+[friction_coefficient]
+unit = "1"
+shape = "scalar"
+description = "Coulomb friction coefficient"
+
+[Rayleigh_mass_coefficient]
+unit = "1/s"
+shape = "scalar"
+description = "coefficient a of the mass in Rayleigh damping C = a M + b K"
+
+[Rayleigh_stiffness_coefficient]
+unit = "s"
+shape = "scalar"
+description = "coefficient b of the stiffness in Rayleigh damping C = a M + b K"
+
+[gap_conductance]
+unit = "W/(m^2*K)"
+shape = "scalar"
+description = "heat flux across a gap per temperature difference"
+
+[primary_emissivity]
+unit = "1"
+shape = "scalar"
+description = "radiative emissivity of the primary side of a gap"
+
+[secondary_emissivity]
+unit = "1"
+shape = "scalar"
+description = "radiative emissivity of the secondary side of a gap"
+
+[penalty_parameter]
+unit = "Pa*s"
+shape = "scalar"
+description = "coefficient gamma of the penalty pressure p = -gamma div v"
+
 # Sources and loads
 
 [volumetric_heat_source]
@@ -166,6 +368,11 @@ description = "heat produced per volume and time"
 unit = "N/m^3"
 shape = "vector"
 description = "force per volume"
+
+[cohesive_stiffness]
+unit = "Pa/m"
+shape = "scalar"
+description = "stiffness of an undamaged cohesive zone"
 
 [traction]
 unit = "Pa"
@@ -188,6 +395,154 @@ unit = "1"
 shape = "scalar"
 description = "radiative emissivity of a surface"
 
+[gravity]
+unit = "m/s^2"
+shape = "vector"
+description = "gravitational acceleration"
+
+[total_force]
+unit = "N"
+shape = "vector"
+description = "resultant force on a boundary"
+
+[surface_pressure]
+unit = "Pa"
+shape = "scalar"
+description = "pressure that a load applies to a solid surface, positive inward"
+
+[normal_displacement]
+unit = "m"
+shape = "scalar"
+description = "displacement along the outward normal of a boundary"
+
+[angle]
+unit = "rad"
+shape = "scalar"
+description = "angle of a rigid rotation about an axis"
+
+[torque]
+unit = "N*m"
+shape = "scalar"
+description = "moment about an axis"
+
+[force]
+unit = "N"
+shape = "vector"
+description = "concentrated force at a point"
+
+[moment]
+unit = "N*m"
+shape = "vector"
+description = "concentrated moment at a point, a couple about each axis"
+
+[heat_flow]
+unit = "W"
+shape = "scalar"
+description = "heat per time that enters the body at a point"
+ISO_name = "heat flow rate"
+
+[axial_force]
+unit = "N"
+shape = "scalar"
+description = "axial force that the section of a generalized plane strain body carries"
+
+[line_load]
+unit = "N/m"
+shape = "scalar"
+description = "distributed load of a beam along its deflection, per unit length"
+
+[axial_line_load]
+unit = "N/m"
+shape = "scalar"
+description = "distributed load of a beam along its axis, per unit length"
+
+[surface_load]
+unit = "N/m^2"
+shape = "scalar"
+description = "distributed load of a plate along its deflection, per unit area"
+
+[in_plane_load]
+unit = "N/m^2"
+shape = "vector"
+description = "distributed load of a plate in its plane, per unit area"
+
+# Sections of structures
+
+[axial_stiffness]
+unit = "N"
+shape = "scalar"
+description = "axial stiffness of a beam section, the integral of E dA"
+
+[coupling_stiffness]
+unit = "N*m"
+shape = "scalar"
+description = "bending-extension coupling stiffness of a beam section, the integral of E z dA"
+
+[bending_stiffness]
+unit = "N*m^2"
+shape = "scalar"
+description = "bending stiffness of a beam section, the integral of E z^2 dA"
+
+[shear_stiffness]
+unit = "N"
+shape = "scalar"
+description = "transverse shear stiffness of a beam section, K_s times the integral of G dA"
+
+[foundation_stiffness]
+unit = "N/m^2"
+shape = "scalar"
+description = "Winkler foundation reaction under a beam, per unit length and unit deflection"
+
+[membrane_stiffness]
+unit = "N/m"
+shape = "scalar"
+description = "membrane stiffness of a plate section per unit width"
+
+[membrane_bending_coupling]
+unit = "N"
+shape = "scalar"
+description = "bending-membrane coupling stiffness of a plate section per unit width"
+
+[flexural_rigidity]
+unit = "N*m"
+shape = "scalar"
+description = "bending stiffness of a plate section per unit width"
+
+[transverse_shear_stiffness]
+unit = "N/m"
+shape = "scalar"
+description = "transverse shear stiffness of a plate section per unit width"
+
+[foundation_modulus]
+unit = "N/m^3"
+shape = "scalar"
+description = "Winkler foundation reaction under a plate, per unit area and unit deflection"
+
+[shear_correction_factor]
+unit = "1"
+shape = "scalar"
+description = "factor K_s of the transverse shear of a section"
+
+[area]
+unit = "m^2"
+shape = "scalar"
+description = "area of a cross-section"
+
+[second_moment_of_area]
+unit = "m^4"
+shape = "scalar"
+description = "second moment of a cross-section about its neutral axis"
+
+[width]
+unit = "m"
+shape = "scalar"
+description = "width of a rectangular cross-section"
+
+[height]
+unit = "m"
+shape = "scalar"
+description = "height of a rectangular cross-section"
+
 # Geometry and time
 
 [thickness]
@@ -205,6 +560,26 @@ ISO_name = "duration"
 unit = "s"
 shape = "scalar"
 description = "step of a transient run"
+
+[cell_size]
+unit = "m"
+shape = "scalar"
+description = "size of the cell at a point, a reserved symbol of formulas"
+
+[start_time]
+unit = "s"
+shape = "scalar"
+description = "time at which a transient run starts"
+
+[end_time]
+unit = "s"
+shape = "scalar"
+description = "time at which a transient run ends"
+
+[Courant_number]
+unit = "1"
+shape = "scalar"
+description = "flow speed times time step over cell size"
 
 # Physical constants. The values come from the table of the National Institute of
 # Standards and Technology (NIST) of the values that the Committee on Data of the
@@ -244,3 +619,354 @@ unit = "W/(m^2*K^4)"
 shape = "scalar"
 value = "5.670374419e-8 W/(m^2*K^4)"
 description = "Stefan-Boltzmann constant, rounded to ten digits"
+
+# Options. Each option names a choice or a setting, with its kind in place of a unit:
+#   kind         what the option takes, such as choice, integer, number or block.
+#   choices      the values of a choice, or the keys of a block.
+#   range        the values of a number or an integer, where they are bounded.
+#   description  one line that says what the option sets.
+
+[options.method]
+kind = "choice"
+choices = ["FEM", "DMCDM"]
+description = "discretization of the whole problem"
+
+[options.mesh_form]
+kind = "choice"
+choices = ["segment", "rectangle", "box", "file"]
+description = "a generated segment, rectangle or box, or a mesh file"
+
+[options.reduction]
+kind = "choice"
+choices = ["integral", "average", "maximum", "minimum", "value", "flow"]
+description = "what a post-processor computes of its quantity"
+
+[options.interface]
+kind = "choice"
+choices = ["contact", "cohesive_zone", "gap_heat_transfer", "periodic"]
+description = "the kind of a two-sided condition between two boundaries"
+
+[options.condition_block]
+kind = "choice"
+choices = ["convection", "radiation"]
+description = "a boundary condition with several constants"
+
+[options.coordinate_system]
+kind = "choice"
+choices = ["cartesian", "axisymmetric"]
+description = "coordinates of the mesh"
+
+[options.order]
+kind = "integer"
+range = "1 to 2"
+description = "polynomial order of the cells of a generated mesh"
+
+[options.formulation]
+kind = "choice"
+range = "by physics"
+description = "idealization of a solid or discretization of a flow"
+
+[options.kinematics]
+kind = "choice"
+choices = ["small", "finite", "von_Karman"]
+description = "strain and rotation measure"
+
+[options.inertia]
+kind = "choice"
+choices = ["included", "neglected"]
+description = "inertia of a solid in a transient run, neglected for a quasi-static run"
+
+[options.theory]
+kind = "choice"
+choices = ["Euler-Bernoulli", "Timoshenko", "first_order", "classical"]
+description = "theory of a beam or a plate"
+
+[options.beam_formulation]
+kind = "choice"
+choices = ["mixed", "displacement"]
+description = "unknowns of a Timoshenko beam"
+
+[options.orientation]
+kind = "vectors or angle"
+description = "material axes"
+
+[options.cross_section]
+kind = "block"
+choices = ["width", "height", "area", "second_moment_of_area", "shear_correction_factor"]
+description = "section of a beam or a truss"
+
+[options.advection_scheme]
+kind = "choice"
+choices = ["SUPG", "central", "upwind", "linear_upwind", "limited"]
+description = "discretization of advection"
+
+[options.viscous_form]
+kind = "choice"
+choices = ["stress", "laplacian"]
+description = "form of the viscous term"
+
+[options.time_integration]
+kind = "choice"
+choices = ["monolithic", "projection"]
+description = "time integration of a flow"
+
+[options.time_order]
+kind = "integer"
+range = "1 to 3"
+description = "order of BDF (backward differentiation formula) and extrapolation"
+
+[options.time_scheme]
+kind = "choice"
+choices = ["backward_Euler", "Crank-Nicolson", "forward_Euler", "generalized_alpha", "Newmark"]
+description = "time scheme"
+
+[options.spectral_radius]
+kind = "number"
+range = "0 to 1"
+description = "damping of generalized_alpha"
+
+[options.step_control]
+kind = "block"
+choices = ["by"]
+description = "control of the time step: by and its setting"
+
+[options.by]
+kind = "choice"
+choices = ["error", "iterations", "fixed", "Courant"]
+description = "quantity that sets the step"
+
+[options.error_tolerance]
+kind = "number"
+range = "positive"
+description = "relative error of a step"
+
+[options.target_iterations]
+kind = "integer"
+range = "positive"
+description = "Newton iterations a step aims for"
+
+[options.minimum_time_step]
+kind = "time"
+range = "positive"
+description = "smallest step, unit s"
+
+[options.maximum_time_step]
+kind = "time"
+range = "positive"
+description = "largest step, unit s"
+
+[options.growth_factor]
+kind = "number"
+range = "1 or more"
+description = "change of the step after a success"
+
+[options.cutback_factor]
+kind = "number"
+range = "positive"
+description = "change of the step after a failure"
+
+[options.iteration_window]
+kind = "integer"
+range = "0 or more"
+description = "tolerance band of target_iterations"
+
+[options.maximum_rejected_steps]
+kind = "integer"
+range = "positive"
+description = "limit of the rejected steps in a row of a run"
+
+[options.maximum_steps]
+kind = "integer"
+range = "positive"
+description = "limit of the accepted steps of a run"
+
+[options.count]
+kind = "integer"
+range = "positive"
+description = "number of modes or of sample points"
+
+[options.near]
+kind = "number"
+description = "eigenvalue the modes are closest to"
+
+[options.relative_tolerance]
+kind = "number"
+range = "positive"
+description = "relative tolerance of Newton's method or of the Arnoldi iteration"
+
+[options.linear_tolerance]
+kind = "number"
+range = "positive"
+description = "tolerance of the linear solve"
+
+[options.maximum_iterations]
+kind = "integer"
+range = "positive"
+description = "limit of Newton's method"
+
+[options.nonlinear_solver]
+kind = "choice"
+choices = ["Newton", "Picard", "linear"]
+description = "nonlinear method"
+
+[options.line_search]
+kind = "choice"
+choices = ["automatic", "none", "backtracking"]
+description = "line search"
+
+[options.maximum_line_search_steps]
+kind = "integer"
+range = "positive"
+description = "limit of the line search"
+
+[options.relaxation]
+kind = "number"
+range = "0 to 1"
+description = "relaxation of the update"
+
+[options.error_on_divergence]
+kind = "on or off"
+description = "raise an error when a solve diverges"
+
+[options.PETSc_options]
+kind = "mapping"
+description = "options of PETSc (Portable, Extensible Toolkit for Scientific Computation)"
+
+[options.field]
+kind = "field name"
+description = "field whose error marks the cells"
+
+[options.cycles]
+kind = "integer"
+range = "positive"
+description = "cycles of a steady adaptive loop"
+
+[options.refine_fraction]
+kind = "number"
+range = "0 to 1"
+description = "fraction of the squared error marked for refinement"
+
+[options.coarsen_fraction]
+kind = "number"
+range = "0 to 1"
+description = "fraction of the squared error marked for coarsening"
+
+[options.maximum_refinement_level]
+kind = "integer"
+range = "0 or more"
+description = "finest level"
+
+[options.maximum_elements]
+kind = "integer"
+range = "positive"
+description = "limit of the mesh size"
+
+[options.step_interval]
+kind = "integer"
+range = "positive"
+description = "accepted steps between two outputs or adaptations"
+
+[options.time_interval]
+kind = "time"
+range = "positive"
+description = "time between two outputs, unit s"
+
+[options.file]
+kind = "text"
+description = "path and base name of the output files"
+
+[options.fields]
+kind = "list"
+description = "fields that the output files hold"
+
+[options.times]
+kind = "list"
+description = "times at which the output files are written"
+
+[options.formats]
+kind = "list"
+description = "formats of the output files"
+
+[options.checkpoint_interval]
+kind = "integer"
+description = "accepted steps between two checkpoints"
+
+[options.block]
+kind = "names"
+description = "blocks of a condition or a post-processor"
+
+[options.boundary]
+kind = "names"
+description = "boundaries of a condition or a post-processor"
+
+[options.point]
+kind = "coordinates"
+description = "point of a condition or a post-processor"
+
+[options.primary]
+kind = "side set names"
+description = "first side of an interface"
+
+[options.secondary]
+kind = "side set names"
+description = "second side of an interface"
+
+[options.axis]
+kind = "vector"
+description = "axis of a rigid rotation or a torque"
+
+[options.center]
+kind = "point"
+description = "point on the axis of a rigid rotation or a torque"
+
+[options.integration]
+kind = "choice"
+choices = ["full", "reduced"]
+description = "integration of the solution and its gradients in an object"
+
+[options.fixed]
+kind = "on or off"
+description = "support that holds every displacement of a boundary"
+
+[options.symmetry]
+kind = "word"
+description = "plane of symmetry of a boundary"
+
+[options.report]
+kind = "choice"
+choices = ["full", "summary", "none"]
+description = "what a study prints"
+
+[options.distributed]
+kind = "on or off"
+description = "split of the problem among the processes"
+
+[options.partitioner]
+kind = "choice"
+choices = ["automatic", "ptscotch", "parmetis", "simple"]
+description = "partitioner of a distributed problem"
+
+[options.gather_scatter]
+kind = "choice"
+choices = ["petsc", "gslib"]
+description = "library of the exchanges between the processes"
+
+[options.restart_file]
+kind = "text"
+description = "checkpoint that a run continues"
+
+[options.checkpoint_file]
+kind = "text"
+description = "file that a run writes its checkpoints to"
+
+[options.formula]
+kind = "formula"
+description = "value of a function of your own, in its arguments, the position and the time"
+
+[options.objective]
+kind = "postprocessor name"
+description = "integral whose derivatives a sensitivity study gives"
+
+[options.parameters]
+kind = "names"
+description = "properties of one constant value that a sensitivity study varies"

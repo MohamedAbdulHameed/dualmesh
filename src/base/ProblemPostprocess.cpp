@@ -339,16 +339,26 @@ Problem::errorNorms(const std::string & var,
   if (ne < 64)
     nthreads = 1;
 
-  double l2 = 0, h1 = 0;
-  std::string failure;
-#pragma omp parallel num_threads(nthreads) if (nthreads > 1) reduction(+ : l2, h1)
+  // The elements are split into one contiguous part per thread, each summed in its own slot and
+  // the parts added in order, so the norms are the same to the last bit in every run with the
+  // same number of threads, whatever team the runtime gives (see Problem::assembleElements).
+  const int parts = nthreads;
+  std::vector<double> part_l2(static_cast<std::size_t>(parts), 0.0);
+  std::vector<double> part_h1(static_cast<std::size_t>(parts), 0.0);
+  std::vector<std::string> failures(static_cast<std::size_t>(parts));
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static, 1) num_threads(parts) if (parts > 1)
+#endif
+  for (int part = 0; part < parts; ++part)
   {
+    const auto slot = static_cast<std::size_t>(part);
     std::vector<IntegrationPoint> points;
     MappedPoint mp;
-#pragma omp for schedule(static)
-    for (Index e = 0; e < ne; ++e)
+    // The sums of the part, kept on its thread and stored once at the end.
+    double l2 = 0.0, h1 = 0.0;
+    try
     {
-      try
+      for (Index e = ne * part / parts; e < ne * (part + 1) / parts; ++e)
       {
         const auto & el = _mesh->element(e);
         buildElementPoints(*_mesh, e, false, PointSet::Volume, rule, points);
@@ -374,16 +384,23 @@ Problem::errorNorms(const std::string & var,
             }
         }
       }
-      catch (const std::exception & ex)
-      {
-#pragma omp critical(dualmesh_error_norms)
-        if (failure.empty())
-          failure = ex.what();
-      }
+      part_l2[slot] = l2;
+      part_h1[slot] = h1;
+    }
+    catch (const std::exception & ex)
+    {
+      failures[slot] = ex.what();
     }
   }
-  if (!failure.empty())
-    throw InputError(failure);
+  for (const std::string & failure : failures)
+    if (!failure.empty())
+      throw InputError(failure);
+  double l2 = 0, h1 = 0;
+  for (int part = 0; part < parts; ++part)
+  {
+    l2 += part_l2[static_cast<std::size_t>(part)];
+    h1 += part_h1[static_cast<std::size_t>(part)];
+  }
   ErrorNorms out;
   out.l2 = std::sqrt(l2);
   out.h1_seminorm = want_h1 ? std::sqrt(h1) : std::numeric_limits<double>::quiet_NaN();

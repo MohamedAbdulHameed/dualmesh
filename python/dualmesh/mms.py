@@ -87,7 +87,8 @@ from .model.sympy_form import (
 )
 from .physics import Physics, unique_name
 from .physics import create as create_physics
-from .tables import ResultTables, Table
+from .physics.formulas import physics_context
+from .tables import ResultTables, Table, printed_number
 
 __all__ = ["ConvergenceResult", "ManufacturedSolution", "convergence_rates"]
 
@@ -198,7 +199,7 @@ class ManufacturedSolution:
     ``fields`` maps each variable name to its exact solution, as text or as a
     SymPy expression in ``x``, ``y``, ``z`` and ``t``.  The equations are
     physics of the physics level, added with :meth:`add_physics` exactly as
-    to a :class:`~dualmesh.Problem`.  ``coordinates`` is the problem's
+    to a :class:`~dualmesh.engine.Problem`.  ``coordinate_system`` is the problem's
     coordinate system, which decides the form of the divergence:
 
     * Cartesian: :math:`\\nabla \\cdot \\mathbf{F} = \\sum_d \\partial F_d / \\partial x_d`;
@@ -231,12 +232,12 @@ class ManufacturedSolution:
         self,
         fields: dict,
         dimension: int,
-        coordinates: str = "cartesian",
+        coordinate_system: str = "cartesian",
         flux_boundaries: dict | None = None,
     ):
         self.fields = {name: sympy_expression(value) for name, value in fields.items()}
         self.dimension = int(dimension)
-        self.coordinates = coordinates
+        self.coordinate_system = coordinate_system
         self.flux_boundaries = {
             k: [float(c) for c in n] for k, n in (flux_boundaries or {}).items()
         }
@@ -245,7 +246,7 @@ class ManufacturedSolution:
 
     def add_physics(self, physics: str, **parameters):
         """Add a physics to the equations, with the type name and the
-        parameters of :meth:`dualmesh.Problem.add_physics`.  Every variable
+        parameters of :meth:`dualmesh.engine.Problem.add_physics`.  Every variable
         of the physics needs an exact field."""
         name = unique_name(physics, [n for n, _t, _p, _i in self._physics])
         instance = create_physics(physics, name, dict(parameters))
@@ -253,7 +254,9 @@ class ManufacturedSolution:
             raise InputError(
                 f"'{physics}' is a coupling. A manufactured solution takes physics only."
             )
-        instance._resolve(self.coordinates, self.dimension)
+        instance._resolve(self.coordinate_system, self.dimension)
+        # The symbolic terms read the formulas of the parameters as the engine takes them.
+        instance._lower_formulas(physics_context(instance, self.coordinate_system))
         missing = [v for v in instance.variable_names() if v not in self.fields]
         if missing:
             raise InputError(
@@ -267,7 +270,7 @@ class ManufacturedSolution:
         if not self._physics:
             raise ValueError("ManufacturedSolution: add the equations with add_physics first.")
         for _name, _type, _parameters, instance in self._physics:
-            yield instance._manufactured_terms(self.fields, self.coordinates, self.dimension)
+            yield instance._manufactured_terms(self.fields, self.coordinate_system, self.dimension)
 
     def _pressures(self) -> set:
         return {i.pressure for _n, t, _p, i in self._physics if t == "fluid_dynamics"}
@@ -276,13 +279,13 @@ class ManufacturedSolution:
     def _divergence(self, flux):
         x, y, z, _t = coordinate_symbols()
         axes = (x, y, z)
-        if self.coordinates == "axisymmetric":
+        if self.coordinate_system == "axisymmetric":
             return (
                 (x * flux[0]).diff(x) / x + flux[1].diff(y)
                 if self.dimension > 1
                 else (x * flux[0]).diff(x) / x
             )
-        if self.coordinates == "spherical":
+        if self.coordinate_system == "spherical":
             return (x**2 * flux[0]).diff(x) / x**2
         return sum(sympy_expression(flux[d]).diff(axes[d]) for d in range(self.dimension))
 
@@ -311,7 +314,7 @@ class ManufacturedSolution:
                 v: -self._divergence([sympy_expression(c) for c in flux[v]]) + source[v]
                 for v in self.fields
             }
-            if self.coordinates != "cartesian":
+            if self.coordinate_system != "cartesian":
                 # The curvilinear divergence and the hoop terms divide by r,
                 # and for a field that is regular on the axis the divisions
                 # cancel. Brought over one denominator they do so
@@ -345,7 +348,9 @@ class ManufacturedSolution:
         the flux boundaries.  The unknowns start at the exact solution at
         ``start_time``, which is the initial condition of a transient study
         and a good first iterate for a nonlinear one."""
-        problem = Problem(mesh, method=method, coordinates=self.coordinates, **problem_options)
+        problem = Problem(
+            mesh, method=method, coordinate_system=self.coordinate_system, **problem_options
+        )
         forcing = {v: _text(f) for v, f in self.forcing().items()}
         served, pins = set(), []
         for _name, type_name, parameters, _instance in self._physics:
@@ -363,7 +368,7 @@ class ManufacturedSolution:
                 problem.add_kernel(
                     "body_force",
                     variable=variable,
-                    value=forcing[variable],
+                    source=forcing[variable],
                 )
             if variable in pressures:
                 continue
@@ -381,7 +386,7 @@ class ManufacturedSolution:
                     "Neumann",
                     side,
                     variable=variable,
-                    flux=_text(traction),
+                    inflow=_text(traction),
                 )
         if not self.flux_boundaries:
             for pressure in pins:
@@ -418,28 +423,31 @@ class ManufacturedSolution:
         method: str = "dmcdm",
         transient: dict | None = None,
         solve_options: dict | None = None,
-        report: str = "full",
+        report: str = "summary",
         **problem_options,
     ) -> ConvergenceResult:
         """Solve on ``mesh_factory(n)`` for every ``n`` in ``levels`` and
         record the errors.
 
         ``transient``, when given, holds the arguments of
-        :meth:`~dualmesh.Problem.solve_transient`; its ``time_step`` may be a callable
+        :meth:`~dualmesh.engine.Problem.solve_transient`; its ``time_step`` may be a callable
         of the element size :math:`h`, so that the time step is refined
         together with the mesh, which is what a study of the combined
         space-time order needs.
 
-        ``report`` sets what the study prints: ``"full"`` (the default: a
-        line for each mesh and the summary), ``"summary"`` (one line that
-        names the study, then the summary) or ``"none"``.  The solves inside
+        ``report`` sets what the study prints: ``"summary"`` (the default:
+        the header of the study, then the summary), ``"full"`` (also a
+        line for each mesh) or ``"none"``.  The solves inside
         the study print nothing.
         """
         level = report_level(report, "ManufacturedSolution.convergence_study")
-        if level == "full":
-            print(header("convergence study"))
         if level != "none":
-            print(f"dualmesh convergence study: method {method}, {len(levels)} meshes", flush=True)
+            print(header(f"convergence study, method {method}, {len(levels)} meshes"))
+        if level == "full":
+            print(
+                "Meshes\n   mesh   cell size [m]   unknowns\n   ----   -------------   --------",
+                flush=True,
+            )
         result = ConvergenceResult(method=method)
         solve_options = dict(solve_options or {})
         for n in levels:
@@ -460,10 +468,8 @@ class ManufacturedSolution:
             for key, value in self.errors(problem).items():
                 result.errors.setdefault(key, []).append(value)
             if level == "full":
-                print(
-                    f"  mesh {n}: element size {h:.6g}, {problem.num_global_dofs} unknowns",
-                    flush=True,
-                )
+                size = printed_number(float(h), 6)
+                print(f"  {n:5d}  {size:>14}  {problem.num_global_dofs:9d}", flush=True)
         if level != "none":
             print(result.summary())
         return result

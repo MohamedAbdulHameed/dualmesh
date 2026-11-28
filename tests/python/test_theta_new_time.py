@@ -17,51 +17,55 @@ import numpy
 import pytest
 
 
+def box(cells):
+    """The unit square of cells by cells quadrilaterals, filled with a fluid of density 1 kg/m^3
+    and viscosity 0.01 Pa s in the stabilised equal-order formulation of the finite element
+    method."""
+    flow = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [cells, cells]}}, "method": "FEM"}
+    )
+    flow.physics("fluid_dynamics", formulation="equal_order")
+    flow.properties(density="1 kg/m^3", dynamic_viscosity="0.01 Pa*s")
+    return flow
+
+
+walls = ("left", "right", "bottom", "top")
+
+
 @pytest.mark.parametrize("time_scheme", ["backward_Euler", "Crank-Nicolson"])
 def test_a_uniformly_accelerating_flow_is_exact(time_scheme):
     """v = (1 + t, 0), p = -x: rho dv/dt = -grad p, which linear elements hold exactly, so every
     step of every theta is exact to round-off, with the streamline stabilisation included."""
-    mesh = dualmesh.generate_rectangle_mesh(x=[0, 1], y=[0, 1], num_elements=[8, 8])
-    problem = dualmesh.Problem(mesh, method="fem")
-    flow = problem.add_physics(
-        "fluid_dynamics",
-        density=1.0,
-        dynamic_viscosity=0.01,
-        formulation="equal_order",
-        initial_condition={"velocity": [1, 0], "pressure": "-x"},
-    )
-    flow.add_boundary_condition(
-        ["velocity_x = 1 + t", "velocity_y = 0"], boundary=["left", "right", "bottom", "top"]
-    )
-    flow.add_boundary_condition("pressure = 0", boundary="left")
-    problem.solve_transient(end_time=0.2, time_step=0.05, time_scheme=time_scheme, report="none")
-    x = mesh.points()
-    assert numpy.abs(problem.values("velocity_x") - 1.2).max() < 1e-12
-    assert numpy.abs(problem.values("velocity_y")).max() < 1e-12
-    assert numpy.abs(problem.values("pressure") + x[:, 0]).max() < 1e-12
+    flow = box(8)
+    flow.initial_conditions(velocity=["1 m/s", "0 m/s"], pressure="-[1 Pa/m]*x")
+    for wall in walls:
+        flow.boundary_conditions(wall, velocity=["[1 m/s] + [1 m/s^2]*time", "0 m/s"])
+    flow.boundary_conditions("left", pressure="0 Pa")
+    flow.time(end_time="0.2 s", time_step="0.05 s", time_scheme=time_scheme)
+    solution = flow.solve(report="none")
+    x = solution.coordinates("pressure")
+    velocity = solution.field("velocity")
+    assert numpy.abs(velocity[:, 0] - 1.2).max() < 1e-12
+    assert numpy.abs(velocity[:, 1]).max() < 1e-12
+    assert numpy.abs(solution.field("pressure")[:, 0] + x[:, 0]).max() < 1e-12
 
 
 def rotating_flow_error(time_scheme, n):
     """v = (1 + t)(y, x) with its pressure, an exact solution of the Navier-Stokes equations
     without a body force, in a box whose walls prescribe the velocity."""
-    mesh = dualmesh.generate_rectangle_mesh(x=[0, 1], y=[0, 1], num_elements=[n, n])
-    problem = dualmesh.Problem(mesh, method="fem")
-    flow = problem.add_physics(
-        "fluid_dynamics",
-        density=1.0,
-        dynamic_viscosity=0.01,
-        formulation="equal_order",
-        initial_condition={"velocity": ["y", "x"]},
-    )
-    flow.add_boundary_condition(
-        ["velocity_x = (1 + t)*y", "velocity_y = (1 + t)*x"],
-        boundary=["left", "right", "bottom", "top"],
-    )
-    problem.solve_transient(end_time=0.2, time_step=0.05, time_scheme=time_scheme, report="none")
-    x = mesh.points()
+    flow = box(n)
+    flow.initial_conditions(velocity=["[1 1/s]*y", "[1 1/s]*x"])
+    for wall in walls:
+        flow.boundary_conditions(
+            wall, velocity=["[1 1/s^2]*(1 + time)*y", "[1 1/s^2]*(1 + time)*x"]
+        )
+    flow.time(end_time="0.2 s", time_step="0.05 s", time_scheme=time_scheme)
+    solution = flow.solve(report="none")
+    x = solution.coordinates("velocity")
+    velocity = solution.field("velocity")
     return max(
-        numpy.abs(problem.values("velocity_x") - 1.2 * x[:, 1]).max(),
-        numpy.abs(problem.values("velocity_y") - 1.2 * x[:, 0]).max(),
+        numpy.abs(velocity[:, 0] - 1.2 * x[:, 1]).max(),
+        numpy.abs(velocity[:, 1] - 1.2 * x[:, 0]).max(),
     )
 
 
@@ -82,7 +86,7 @@ def test_an_explicit_step_solves_an_equation_without_a_time_derivative_at_the_ne
     assembled here independently."""
     n = 20
     mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=n)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     for name in ("T", "u"):
         problem.add_variable(name)
         problem.add_kernel("diffusion", variable=name, diffusivity=1.0)
@@ -97,7 +101,7 @@ def test_an_explicit_step_solves_an_equation_without_a_time_derivative_at_the_ne
         end_time=4e-3,
         time_step=1e-3,
         time_scheme="forward_Euler",
-        time_stepper="fixed",
+        step_control={"by": "fixed"},
         report="none",
     )
     T = problem.values("T")[order]

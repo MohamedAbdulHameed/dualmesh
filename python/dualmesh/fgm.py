@@ -49,14 +49,14 @@ def beam_stiffness(
     height: float,
     width: float = 1.0,
     *,
-    poissons_ratio: float,
+    Poisson_ratio: float,
     shear_correction_factor: float = 5.0 / 6.0,
     plate: bool = False,
 ) -> BeamStiffness:
     r"""Closed-form stiffnesses of a power-law functionally graded section.
 
     ``modulus_top`` is :math:`E_1` (at :math:`z = +h/2`) and ``modulus_bottom``
-    is :math:`E_2` (at :math:`z = -h/2`).  ``poissons_ratio`` is :math:`\nu`,
+    is :math:`E_2` (at :math:`z = -h/2`).  ``Poisson_ratio`` is :math:`\nu`,
     which sets the shear stiffness and has no default, because no one value
     suits every material.  With ``plate=True`` the coefficients are divided by
     :math:`1 - \nu^2`, as required by the plate theories.
@@ -80,8 +80,8 @@ def beam_stiffness(
     )
     # The shear stiffness uses the shear modulus G = E / (2 (1 + nu)) and so
     # is not divided by (1 - nu^2), even for plates.
-    shear = shear_correction_factor * extensional / (2 * (1 + poissons_ratio))
-    factor = 1.0 / (1.0 - poissons_ratio**2) if plate else 1.0
+    shear = shear_correction_factor * extensional / (2 * (1 + Poisson_ratio))
+    factor = 1.0 / (1.0 - Poisson_ratio**2) if plate else 1.0
     extensional *= factor
     coupling *= factor
     bending *= factor

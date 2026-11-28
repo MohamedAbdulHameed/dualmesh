@@ -39,7 +39,7 @@ def _cavity(
     mesh = dualmesh.generate_rectangle_mesh(
         x=[0, scale], y=[0, scale], num_elements=[n, n], element_type=element_type
     )
-    problem = dualmesh.Problem(mesh, method="fem", coordinates=coordinates)
+    problem = dualmesh.engine.Problem(mesh, method="fem", coordinate_system=coordinates)
     flow = problem.add_physics(
         "fluid_dynamics",
         density=density,
@@ -106,7 +106,7 @@ def _channel(element_type, formulation, density=50.0, viscosity=1.0, outlet_pres
     mesh = dualmesh.generate_rectangle_mesh(
         x=[0, 4], y=[0, 1], num_elements=[16, 4], element_type=element_type
     )
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     flow = problem.add_physics(
         "fluid_dynamics", density=density, dynamic_viscosity=viscosity, formulation=formulation
     )

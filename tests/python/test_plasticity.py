@@ -17,7 +17,7 @@ area = size * size
 def cube(stress_object="small_strain_stress", **material):
     """A unit cube in uniaxial stress along z: held on three faces by rollers."""
     mesh = dualmesh.generate_box_mesh(0, size, 0, size, 0, size, 1, 1, 1)
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     names = ["ux", "uy", "uz"]
     for v in names:
         problem.add_variable(v)
@@ -29,16 +29,16 @@ def cube(stress_object="small_strain_stress", **material):
         )
     problem.add_property(
         stress_object,
-        displacements=names,
+        displacement=names,
         formulation="three_dimensional",
-        youngs_modulus=E,
-        poissons_ratio=nu,
+        Young_modulus=E,
+        Poisson_ratio=nu,
         **material,
     )
-    stress = "first_piola_kirchhoff_stress" if stress_object == "finite_strain_stress" else "stress"
+    stress = "first_Piola_Kirchhoff_stress" if stress_object == "finite_strain_stress" else "stress"
     for v in names:
         problem.add_kernel(
-            "stress_divergence", variable=v, displacements=names, stress_property=stress
+            "stress_divergence", variable=v, displacement=names, stress_property=stress
         )
     for v, side in (("ux", "left"), ("uy", "bottom"), ("uz", "back")):
         problem.add_boundary_condition("Dirichlet", side, variable=v, value=0.0)
@@ -53,7 +53,7 @@ def test_a_bar_beyond_yield_has_the_strain_of_its_hardening():
     """sigma = 300 MPa on sigma_y = 250 MPa + 1 GPa p: p = 0.05 and the strain is sigma/E + p,
     in one steady solve."""
     problem = cube(yield_stress="250e6 + 1e9*equivalent_plastic_strain")
-    problem.add_boundary_condition("traction", "front", variable="uz", traction=300e6)
+    problem.add_boundary_condition("traction", "front", variable="uz", value=300e6)
     problem.solve(report="none")
     assert axial_strain(problem) == pytest.approx(300e6 / E + 0.05, rel=1e-8)
 
@@ -63,7 +63,7 @@ def test_finite_strain_plasticity_holds_the_yield_surface_and_the_force():
     the yield stress of its plastic strain, and the Cauchy stress on the deformed section
     carries the nominal force of the traction, both to round-off."""
     problem = cube("finite_strain_stress", yield_stress="250e6 + 1e9*equivalent_plastic_strain")
-    problem.add_boundary_condition("traction", "front", variable="uz", traction=300e6)
+    problem.add_boundary_condition("traction", "front", variable="uz", value=300e6)
     problem.solve(report="none", relative_tolerance=1e-14)
     stress = problem.property_at_centroids("stress")[0]
     plastic = problem.property_at_centroids("equivalent_plastic_strain")[0][0]
@@ -78,7 +78,7 @@ def test_finite_strain_plasticity_holds_the_yield_surface_and_the_force():
 
 def test_below_yield_the_bar_is_elastic():
     problem = cube(yield_stress="250e6")
-    problem.add_boundary_condition("traction", "front", variable="uz", traction=200e6)
+    problem.add_boundary_condition("traction", "front", variable="uz", value=200e6)
     problem.solve(report="none")
     assert axial_strain(problem) == pytest.approx(200e6 / E, rel=1e-10)
     assert numpy.max(numpy.abs(problem.property_at_centroids("plastic_strain"))) == 0.0
@@ -87,7 +87,7 @@ def test_below_yield_the_bar_is_elastic():
 def test_Prager_kinematic_hardening_is_linear_hardening_in_tension():
     """A back stress of modulus C hardens a monotonic uniaxial load as sigma_y + C p."""
     problem = cube(yield_stress="250e6", kinematic_hardening_moduli=[1e9])
-    problem.add_boundary_condition("traction", "front", variable="uz", traction=300e6)
+    problem.add_boundary_condition("traction", "front", variable="uz", value=300e6)
     problem.solve(report="none")
     assert axial_strain(problem) == pytest.approx(300e6 / E + 0.05, rel=1e-8)
 
@@ -136,7 +136,9 @@ def cyclic_stresses(time_step, moduli, recovery):
         stresses.append(problem.boundary_flux("uz", "front") * -1.0 / area)
 
     problem.set_time_step_callback(record)
-    problem.solve_transient(end_time=3.0, time_step=time_step, time_stepper="fixed", report="none")
+    problem.solve_transient(
+        end_time=3.0, time_step=time_step, step_control={"by": "fixed"}, report="none"
+    )
     return numpy.array(times), numpy.array(stresses)
 
 
@@ -175,14 +177,17 @@ shear_modulus = E / (2 * (1 + nu))
 
 
 def sheared_cube(shear, plasticity):
-    """A cube with every face displaced as the simple shear u_x = shear y, solved once."""
+    """A cube with every face displaced as the simple shear u_x = shear y, solved once. Its tests
+    read the equivalent plastic strain and the back stress, which the results of the input do not
+    hold, so it is built on the engine."""
     mesh = dualmesh.generate_box_mesh(0, size, 0, size, 0, size, 1, 1, 1)
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     body = problem.add_physics(
-        "solid_mechanics", youngs_modulus=E, poissons_ratio=nu, plasticity=plasticity
+        "solid_mechanics", Young_modulus=E, Poisson_ratio=nu, plasticity=plasticity
     )
     body.add_boundary_condition(
-        [f"disp_x = {shear!r}*y", "disp_y = 0", "disp_z = 0"], boundary=list(mesh.sideset_names())
+        [f"displacement_x = {shear!r}*y", "displacement_y = 0", "displacement_z = 0"],
+        boundary=list(mesh.sideset_names()),
     )
     problem.solve(report="none")
     return problem
@@ -226,7 +231,7 @@ def test_the_back_stress_of_simple_shear_is_its_closed_form(recovery):
     C, shear = 20e9, 1e-2
     problem = sheared_cube(
         shear,
-        {"yield_stress": 250e6, "kinematic_hardening": {"C": [C], "gamma": [recovery]}},
+        {"yield_stress": 250e6, "kinematic_hardening_moduli": [C], "dynamic_recovery": [recovery]},
     )
 
     def yield_function(p):
@@ -257,12 +262,11 @@ def test_plasticity_and_creep_act_together():
     A, n = 1e-34, 3.0
     problem = cube(
         yield_stress="250e6 + 1e9*equivalent_plastic_strain",
-        creep_model="parsed",
-        creep_rate="A*von_mises_stress^n",
-        creep_constants={"A": A, "n": n},
+        creep_rate="A*von_Mises_stress^n",
+        constants={"A": A, "n": n},
         temperature="temperature",
     )
-    problem.add_boundary_condition("traction", "front", variable="uz", traction=300e6)
+    problem.add_boundary_condition("traction", "front", variable="uz", value=300e6)
     problem.solve(report="none")
     problem.solve_transient(end_time=1e6, time_step=2.5e5, report="none")
     expected = 300e6 / E + 0.05 + A * 300e6**n * 1e6
@@ -274,22 +278,22 @@ def test_plane_stress_plasticity_is_uniaxial(method):
     """A plate in plane stress pulled along x beyond yield: sigma_zz = 0 holds through the
     return, so the strain is sigma/E + p and the lateral strain -nu sigma/E - p/2."""
     mesh = dualmesh.generate_rectangle_mesh(0, size, 0, size, 2, 2)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     for v in ("ux", "uy"):
         problem.add_variable(v)
     problem.add_property(
         "small_strain_stress",
-        displacements=["ux", "uy"],
+        displacement=["ux", "uy"],
         formulation="plane_stress",
-        youngs_modulus=E,
-        poissons_ratio=nu,
+        Young_modulus=E,
+        Poisson_ratio=nu,
         yield_stress="250e6 + 1e9*equivalent_plastic_strain",
     )
     for v in ("ux", "uy"):
-        problem.add_kernel("stress_divergence", variable=v, displacements=["ux", "uy"])
+        problem.add_kernel("stress_divergence", variable=v, displacement=["ux", "uy"])
     problem.add_boundary_condition("Dirichlet", "left", variable="ux", value=0.0)
     problem.add_boundary_condition("Dirichlet", "bottom", variable="uy", value=0.0)
-    problem.add_boundary_condition("traction", "right", variable="ux", traction=300e6)
+    problem.add_boundary_condition("traction", "right", variable="ux", value=300e6)
     problem.solve(report="none")
     strain = problem.sample("ux", [[size, size / 2]])[0] / size
     lateral = problem.sample("uy", [[size / 2, size]])[0] / size
@@ -300,7 +304,7 @@ def test_plane_stress_plasticity_is_uniaxial(method):
 def test_newton_converges_quadratically_through_the_plastic_tangent():
     """A nonlinear hardening (Voce) beyond yield: the relative Newton steps fall quadratically."""
     problem = cube(yield_stress="250e6 + 100e6*(1 - exp(-20*equivalent_plastic_strain))")
-    problem.add_boundary_condition("traction", "front", variable="uz", traction=320e6)
+    problem.add_boundary_condition("traction", "front", variable="uz", value=320e6)
     result = problem.solve(report="none")
     steps = [r.step_norm for r in result.history if 0 < r.step_norm < 1e-2]
     assert len(steps) >= 2
@@ -309,53 +313,50 @@ def test_newton_converges_quadratically_through_the_plastic_tangent():
 
 def test_a_neo_hookean_bar_has_the_nominal_stress_of_its_stretch():
     """A neo-Hookean bar with nu = 0 in uniaxial nominal stress P: P = mu (lambda - 1/lambda)."""
-    mesh = dualmesh.generate_box_mesh(0, size, 0, size, 0, size, 1, 1, 1)
-    problem = dualmesh.Problem(mesh)
-    body = problem.add_physics(
-        "solid_mechanics", youngs_modulus=3e6, poissons_ratio=0.0, elasticity="neo-Hookean"
-    )
-    for name, side in (("disp_x", "left"), ("disp_y", "bottom"), ("disp_z", "back")):
-        body.add_boundary_condition(f"{name} = 0", boundary=side)
-    body.add_boundary_condition("disp_z = 0.5e-3", boundary="front")
-    problem.solve(report="none")
+    bar = dualmesh.Problem({"mesh": {"box": {"size": [f"{size} m"] * 3, "cells": [1, 1, 1]}}})
+    bar.physics("solid_mechanics", kinematics="finite", strain_energy="neo-Hookean")
+    bar.properties(Young_modulus="3 MPa", Poisson_ratio=0)
+    bar.boundary_conditions("left", displacement_x="0 m")
+    bar.boundary_conditions("bottom", displacement_y="0 m")
+    bar.boundary_conditions("back", displacement_z="0 m")
+    bar.boundary_conditions("front", displacement_z="0.5 mm")
+    bar.postprocessors("force", flow="traction_z", boundary="front")
     stretch = 1.5
-    force = -problem.boundary_flux("disp_z", "front")
+    force = bar.solve(report="none").postprocessor("force")[-1]
     # `nu` = 0: the lateral stretches are 1, and P_zz = mu (lambda - 1/lambda) + lambda_L ln(J)/lambda = mu (lambda - 1/lambda).
     assert force / area == pytest.approx(1.5e6 * (stretch - 1 / stretch), rel=1e-8)
 
 
 def test_the_physics_level_refuses_what_it_does_not_have():
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 2, 2)
-    with pytest.raises(
-        InputError, match="elasticity is linear, neo-Hookean or Saint_Venant_Kirchhoff"
-    ):
-        dualmesh.Problem(mesh).add_physics(
-            "solid_mechanics", formulation="plane_strain", elasticity="rubber"
+    with pytest.raises(InputError, match="strain_energy"):
+        dualmesh.engine.Problem(mesh).add_physics(
+            "solid_mechanics", formulation="plane_strain", strain_energy="rubber"
         )
     with pytest.raises(InputError, match="a hyperelastic law has neither"):
-        dualmesh.Problem(mesh).add_physics(
+        dualmesh.engine.Problem(mesh).add_physics(
             "solid_mechanics",
             formulation="plane_strain",
-            elasticity="neo-Hookean",
+            strain_energy="neo-Hookean",
             plasticity={"yield_stress": 1.0},
         )
     with pytest.raises(InputError, match="plasticity takes"):
-        dualmesh.Problem(mesh).add_physics(
+        dualmesh.engine.Problem(mesh).add_physics(
             "solid_mechanics", formulation="plane_strain", plasticity={"yield": 1.0}
         )
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     body = problem.add_physics(
-        "solid_mechanics", formulation="plane_stress", youngs_modulus=1.0, large_deformation=True
+        "solid_mechanics", formulation="plane_stress", Young_modulus=1.0, kinematics="finite"
     )
     body.add_boundary_condition("fixed", boundary="left")
     with pytest.raises(InputError, match="not in plane_stress"):
         problem.solve(report="none")
-    problem = dualmesh.Problem(mesh)
+    problem = dualmesh.engine.Problem(mesh)
     problem.add_physics(
         "solid_mechanics",
         formulation="plane_strain",
-        youngs_modulus=1.0,
-        creep={"rate": "1e-20*von_mises_stress"},
+        Young_modulus=1.0,
+        creep={"creep_rate": "1e-20*von_Mises_stress*temperature"},
     )
-    with pytest.raises(InputError, match="creep needs the temperature"):
+    with pytest.raises(InputError, match="creep rate or the yield stress reads the temperature"):
         problem.solve(report="none")

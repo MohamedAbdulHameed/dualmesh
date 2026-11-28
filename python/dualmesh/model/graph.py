@@ -515,8 +515,9 @@ def is_number(node: expression) -> bool:
 
 
 def is_one(node: expression) -> bool:
-    """Return whether node is the dimensionless number 1."""
-    return node.kind == "number" and node.value == 1.0 and node.dimension.is_dimensionless()
+    """Return whether node is the dimensionless number 1, which a bare 1 is not, since it may
+    absorb a unit."""
+    return node.kind == "number" and node.value == 1.0 and node.dimension == dimensionless
 
 
 def values_text(values) -> str:

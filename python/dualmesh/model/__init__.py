@@ -24,6 +24,7 @@ from dualmesh.model.graph import __all__ as expression_names
 from dualmesh.model.syntax import (
     conservation_law_from_input,
     equation_scope,
+    model_law_and_expressions,
     parse,
     read_condition,
     read_equations,
@@ -37,6 +38,7 @@ __all__ = [
     "parse",
     "syntax_error",
     "conservation_law_from_input",
+    "model_law_and_expressions",
     "conservation_law",
     "equation_scope",
     "read_equations",

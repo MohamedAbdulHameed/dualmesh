@@ -103,7 +103,7 @@ reaction, the flow out of the body through the part of :math:`\partial V_I` on
    Q_I = \int_{\partial V_I \cap \partial\Omega} \mathbf{F} \cdot \mathbf{n}
          \, \mathrm{d}S = -R_I .
 
-:meth:`dualmesh.Problem.boundary_flux` adds :math:`Q_I` over the nodes of a
+:meth:`dualmesh.engine.Problem.boundary_flux` adds :math:`Q_I` over the nodes of a
 boundary.  The physics name this flow:
 :meth:`~dualmesh.physics.HeatConduction.heat_flow` gives the heat that leaves
 through a boundary, and :meth:`~dualmesh.physics.SolidMechanics.reaction_force`

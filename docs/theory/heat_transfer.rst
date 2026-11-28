@@ -56,11 +56,11 @@ its own coefficients:
      - ``diffusion``, with ``diffusivity`` :math:`k`
      - ``thermal_conductivity``
    * - source :math:`s`
-     - ``body_force``, with ``value`` :math:`s`
-     - ``heat_source``
+     - ``body_force``, with ``source`` :math:`s`
+     - ``volumetric_heat_source``
    * - storage :math:`\rho c_p\, \partial T / \partial t`
      - ``time_derivative``, with ``coefficient`` :math:`\rho c_p`
-     - ``density`` and ``specific_heat``
+     - ``density`` and ``specific_heat_capacity``
 
 ``time_derivative`` is the one storage term of every equation
 (:doc:`nonlinear_and_time`).  With the capacity :math:`c = \rho c_p` it
@@ -93,7 +93,7 @@ an upper bound of the exact one (the Rayleigh-Ritz method).  A ``quadrature``
 that you give replaces this choice.
 
 The ``heat_conduction`` physics adds the storage term when you give both
-``density`` and ``specific_heat``, and it refuses one without the other.  A
+``density`` and ``specific_heat_capacity``, and it refuses one without the other.  A
 transient solve needs them.  When you leave ``thermal_conductivity`` out, the
 physics reads the property ``thermal_conductivity`` of the property objects of
 the problem.  The initial temperature, also the start of Newton's method in a
@@ -138,13 +138,13 @@ Boundary conditions
 Every point of the boundary carries one condition on the temperature or on the
 normal heat flux :math:`q_n = \mathbf{q} \cdot \mathbf{n}`, the heat leaving
 the body per unit area, in :math:`\mathrm{W/m^2}`.  A boundary without a
-condition has :math:`q_n = 0`, so it is insulated.  The method
-``add_boundary_condition`` of the physics takes a condition as text, with the
-temperature or ``heat_flux`` (the heat leaving, :math:`q_n`) on the left, for
-example ``"temperature = 40"`` or ``"heat_flux = 75*(temperature - 0)"``
-(``tests/python/test_physics.py``).  The objects of the object level take the
-opposite sign: ``Neumann`` and ``Robin`` prescribe :math:`-q_n`, the heat
-entering the body.
+condition has :math:`q_n = 0`, so it is insulated.  The input sets the
+condition of a boundary by its key in ``boundary_conditions``: ``temperature``,
+or ``heat_flux`` (the heat leaving, :math:`q_n`), ``convection`` or
+``radiation``, for example ``temperature: 40 degC`` or
+``heat_flux: 2 kW/m^2`` (see :ref:`input-boundary-conditions`).  The objects
+of the developer layer take the opposite sign: ``Neumann`` and ``Robin``
+prescribe :math:`-q_n`, the heat entering the body.
 
 Prescribed temperature
 ~~~~~~~~~~~~~~~~~~~~~~
@@ -152,8 +152,10 @@ Prescribed temperature
 The condition :math:`T = T_b(\mathbf{x}, t)`, with :math:`T_b` the prescribed
 temperature in :math:`\mathrm{K}`, replaces the discrete equation of each node
 on the boundary.  The residual of the replaced equation is the reaction there:
-:meth:`dualmesh.physics.HeatConduction.heat_flow` returns it as the heat leaving
-through the boundary, in :math:`\mathrm{W}`.  The object is ``Dirichlet``.
+a ``flow`` postprocessor of ``heat_flux`` (see :ref:`input-postprocessors`)
+returns it as the heat leaving through the boundary, in :math:`\mathrm{W}` in
+three dimensions.  The input key is ``temperature`` and the object is
+``Dirichlet``.
 
 Prescribed heat flux
 ~~~~~~~~~~~~~~~~~~~~
@@ -161,7 +163,7 @@ Prescribed heat flux
 The condition prescribes :math:`q_n`, for example the heat of an electric
 heater on the surface, with a negative value for heat entering.  A zero value
 models an insulated surface or a plane of symmetry.  The input key is
-``heat_flux`` and the object is ``Neumann``, whose parameter ``flux`` is
+``heat_flux`` and the object is ``Neumann``, whose parameter ``inflow`` is
 :math:`-q_n`.
 
 Convection
@@ -185,7 +187,7 @@ linear with it.  The input key is ``convection``, with the constants
 ``examples/heated_plate.yaml``, and it prescribes the heat flux
 :eq:`heat-convection-bc` through ``Neumann``.  The generic object ``Robin`` prescribes
 :math:`-q_n = q_0 - h_c (T - T_\infty)`, with ``transfer_coefficient``
-:math:`h_c`, ``ambient_value`` :math:`T_\infty` and ``flux`` :math:`q_0`.  The
+:math:`h_c`, ``ambient_value`` :math:`T_\infty` and ``inflow`` :math:`q_0`.  The
 default ``ambient_value`` is 0, which cools the surface towards zero.
 
 Radiation
@@ -209,8 +211,8 @@ method and Picard iteration alike take its exact derivative
 :math:`4 \epsilon \sigma_{\mathrm{SB}} T^3`.  The input key is ``radiation``,
 with the constants ``emissivity`` and ``ambient_temperature``, and it takes
 :math:`\sigma_{\mathrm{SB}}` from the physical constant
-``Stefan_Boltzmann_constant`` of the input.  In the Python API, write the
-condition as a heat flux, for example
+``Stefan_Boltzmann_constant`` of the input.  A physics of the developer layer
+writes the condition as a heat flux, for example
 ``"heat_flux = 5.670374419e-8*0.8*(temperature^4 - 300^4)"``.  Convection and
 radiation take the one route of a prescribed heat flux: the object ``Neumann``
 with the flux :math:`-q_n`, and their fluxes on one boundary add up.
@@ -220,7 +222,7 @@ Heat transfer across a gap
 
 ``gap_heat_transfer`` couples two bodies that face each other across a gap
 without touching.  It pairs each integration point of the primary side set
-``boundary`` with the closest point of ``secondary_boundary``, and it gives
+``primary`` with the closest point of the side set ``secondary``, and it gives
 the primary body the heat flux
 
 .. math::
@@ -369,7 +371,8 @@ The residual :math:`r` of the energy equation, in :math:`\mathrm{W/m^3}`, is
 
 The kernel builds :math:`r` as the strong residual of every other kernel of the
 temperature, the same construction as the momentum residual of a flow
-(:doc:`fluids`), so a heat source added with ``add_kernel`` enters it too.  The
+(:doc:`fluids`), so the ``volumetric_heat_source`` of the input, and a heat
+source added with ``add_kernel`` at the developer layer, enter it too.  The
 advection enters with the velocity :math:`\mathbf{v}` of the flow.  The kernel
 refuses a term of the temperature written as a flux other than the conduction,
 such as an advection in the conservative form, whose divergence the residual

@@ -47,7 +47,7 @@ def best_of(repeat, function):
 
 def heat_problem(n, method):
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, n, n)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.set_num_threads(1)
     problem.add_variable("temperature")
     problem.add_kernel(
@@ -56,22 +56,22 @@ def heat_problem(n, method):
         diffusivity=2.0,
         solution_polynomial=[1.0, 0.01],
     )
-    problem.add_kernel("body_force", variable="temperature", value=10.0)
+    problem.add_kernel("body_force", variable="temperature", source=10.0)
     problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=0.0)
     return problem
 
 
 def elasticity_problem(n, method):
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, n, n)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.set_num_threads(1)
     problem.add_physics(
         "solid_mechanics",
-        youngs_modulus=200e9,
-        poissons_ratio=0.3,
+        Young_modulus=200e9,
+        Poisson_ratio=0.3,
         formulation="plane_strain",
     )
-    for component in ("disp_x", "disp_y"):
+    for component in ("displacement_x", "displacement_y"):
         problem.add_boundary_condition(
             "Dirichlet",
             "left",
@@ -83,7 +83,7 @@ def elasticity_problem(n, method):
 
 def flow_problem(n, method, formulation="pressure", element_type="Quad4", density=100.0):
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, n, n, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.set_num_threads(1)
     problem.add_physics(
         "fluid_dynamics",
@@ -156,7 +156,7 @@ def solver_benchmarks(quick, repeat):
             mesh = dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, n, n, n, element_type="Tet10")
             problem = study.build(mesh, method="fem")
             problem.set_num_threads(1)
-            problem.solve(linear_tolerance=1e-8, petsc_options=options)
+            problem.solve(linear_tolerance=1e-8, PETSc_options=options)
             return problem
 
         seconds, problem = best_of(repeat, run)

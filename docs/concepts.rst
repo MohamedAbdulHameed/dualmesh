@@ -13,8 +13,11 @@ The problem
 
 A problem holds one input tree.  You write the tree as a YAML or TOML case file
 and solve it with ``dualmesh run case.yaml``, or you build it in Python with
-:class:`dualmesh.problem` and solve it with :meth:`~dualmesh.problem.solve`.
-Each top-level section of the tree has one Python call:
+:class:`dualmesh.Problem` and solve it with :meth:`~dualmesh.Problem.solve`.
+``dualmesh.Problem("case.yaml")`` reads a case file, ``dualmesh.Problem(tree)``
+takes the tree as a dict with the sections as keys, and ``dualmesh.Problem()``
+starts from nothing.  Each top-level section of the tree has one Python call of
+its name:
 
 .. list-table::
    :header-rows: 1
@@ -24,10 +27,10 @@ Each top-level section of the tree has one Python call:
      - Python call
      - Content
    * - ``mesh``
-     - ``dualmesh.problem(mesh=...)``
+     - ``mesh(...)``
      - The mesh and its coordinate system.  Required.
    * - ``method``
-     - ``dualmesh.problem(mesh=..., method=...)``
+     - ``method(name)``
      - ``FEM`` or ``DMCDM``.
    * - ``physics``
      - ``physics(name, ...)``
@@ -40,7 +43,7 @@ Each top-level section of the tree has one Python call:
      - The gravitational acceleration :math:`\mathbf{g}` in
        :math:`\mathrm{m/s^2}`.
    * - ``models``
-     - ``model(name, ...)``
+     - ``models(name, ...)``
      - Balance laws of your own.
    * - ``initial_conditions``
      - ``initial_conditions(...)``
@@ -59,10 +62,10 @@ Each top-level section of the tree has one Python call:
      - ``mesh_adaptivity(...)``
      - The adaptive refinement of the mesh.
    * - ``postprocessors``
-     - ``postprocessor(name, ...)``
+     - ``postprocessors(name, ...)``
      - Named scalar results, and the values of a field along a line.
    * - ``output``
-     - ``output(file, fields, interval)``
+     - ``output(file, fields, step_interval)``
      - The files of the fields and the post-processors.
    * - ``solver``
      - ``solver(...)``
@@ -88,9 +91,9 @@ The mesh section holds exactly one of four forms:
   ``cell_type`` ``hexahedron`` (the default) or ``tetrahedron``.  Its
   boundaries are those of the rectangle and ``back`` and ``front``.
 * ``file``, the path of a mesh file, with the ``length_unit`` of its
-  coordinates, such as ``mm``.  The file names its boundaries and its regions.
+  coordinates, such as ``mm``.  The file names its boundaries and its blocks.
 
-A generated mesh has linear cells and one region, ``domain``.  Its ``origin``
+A generated mesh has linear cells and one block, ``domain``.  Its ``origin``
 is the corner with the smallest coordinates, at 0 m by default.  Its
 ``grading`` is the ratio of the length of each cell to the length of the cell
 before it along each axis, 1 by default, which gives a uniform mesh.  The ``coordinate_system`` is ``cartesian`` (the default) or
@@ -183,7 +186,7 @@ The properties
 
 A property has a standard name, such as ``thermal_conductivity``, and the
 standard name fixes its unit.  A property takes a constant, a formula or a
-table, or on a mesh file one value per region.  The input refuses a property that no physics
+table, or on a mesh file one value per block.  The input refuses a property that no physics
 of the problem reads, and it names a property that a physics needs and the
 input leaves out.
 
@@ -207,8 +210,8 @@ or a formula:
   ``ambient_temperature``, and ``radiation`` takes an ``emissivity`` and an
   ``ambient_temperature``.
 * ``traction`` takes the force per area on a solid, one component per
-  direction, and ``pressure`` on a solid takes the load :math:`-p\,\mathbf{n}`,
-  with :math:`p` the pressure.
+  direction, and ``surface_pressure`` takes the load :math:`-p\,\mathbf{n}`
+  on a solid, with :math:`p` the pressure.
 
 A boundary without a condition has no flux through it: it is insulated for heat
 conduction and free of traction for a solid.
@@ -220,7 +223,7 @@ The sections of the input choose the study:
 
 * Without a ``time`` section, the study is steady.
 * A ``time`` section makes the study transient from the time 0 s to its
-  ``end_time``, starting with its ``initial_time_step``.  Its ``step_control``
+  ``end_time``, starting with its ``time_step``.  Its ``step_control``
   sets the time step :math:`\Delta t` by the estimated error of the step
   (``error``, the default) or by the number of Newton iterations of the step
   (``iterations``), or keeps it ``fixed``.
@@ -228,13 +231,14 @@ The sections of the input choose the study:
   the ``count`` eigenvalues closest to ``near``.
 * A ``mesh_adaptivity`` section refines and coarsens the mesh where the
   estimated error of a field is largest.  A steady study repeats the solve on
-  the adapted mesh, and a transient study adapts the mesh every ``interval``
-  accepted time steps.
+  the adapted mesh, and a transient study adapts the mesh every
+  ``step_interval`` accepted time steps.
 
-The ``postprocessors`` section defines named results of the solution: the
-``integral``, ``average``, ``maximum`` or ``minimum`` of a field, its
-``point_value`` at a point, the ``boundary_flux`` through a boundary, or its
-values along a ``line`` between two points.  The
+The ``postprocessors`` section defines named results of the solution, each a
+reduction of a quantity with its place: the ``integral``, ``average``,
+``maximum`` or ``minimum`` of a field over the domain, a ``block`` or a
+``boundary``, its ``value`` at a ``point`` or along a ``line``, or the
+``flow`` of a flux through a ``boundary``.  The
 ``output`` section writes the fields and the post-processors to files.
 :doc:`user_guide/solving` describes the solvers and the parallel runs.
 
@@ -288,13 +292,11 @@ no dual mesh.  :doc:`theory/foundations` derives both statements.
 The object level
 ----------------
 
-The input builds its problem from the objects of the code, which you can also
-use directly.  :class:`dualmesh.Problem` takes a mesh and a method.  Its
-:meth:`~dualmesh.Problem.add_physics` adds a physics, such as
-``heat_conduction``, ``solid_mechanics``, ``fluid_dynamics`` or
-``general_form_PDE``, and :meth:`~dualmesh.Problem.add_kernel` adds one term of
-an equation.  A kernel supplies a flux, a source, or both, to the equation of
-one field, and a property object computes a named property for the kernels.
-The object level adds studies that the input does not have, such as
-:meth:`~dualmesh.Problem.solve_buckling`.  :doc:`user_guide/problem_setup`
-describes it.
+The input lowers its tree onto the objects of the code, the developer layer,
+which you use to extend the code.  :class:`dualmesh.engine.Problem` takes a mesh
+and a method.  Its :meth:`~dualmesh.engine.Problem.add_physics` adds a physics,
+such as ``heat_conduction``, ``solid_mechanics``, ``fluid_dynamics`` or
+``general_form_PDE``, and :meth:`~dualmesh.engine.Problem.add_kernel` adds one
+term of an equation.  A kernel supplies a flux, a source, or both, to the
+equation of one field, and a property object computes a named property for the
+kernels.  :doc:`user_guide/problem_setup` describes this layer.

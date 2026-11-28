@@ -89,6 +89,41 @@ class dimension:
         return f"dimension({str(self)!r})"
 
 
+class free_dimension(dimension):
+    """The dimension of a bare number of a formula, which is an SI value of whatever dimension
+    its term needs: the number absorbs a unit.  A product or a quotient with a free factor is
+    free, a power or a root of a free base is free, and a sum takes the dimension of its other
+    operands.  It agrees with every dimension (`agrees`) and passes where a dimensionless value
+    is needed, so `is_dimensionless` holds."""
+
+    def __mul__(self, other: dimension) -> dimension:
+        return self if isinstance(other, dimension) else NotImplemented
+
+    __rmul__ = __mul__
+    __truediv__ = __mul__
+    __rtruediv__ = __mul__
+
+    def __pow__(self, power: int | Fraction) -> dimension:
+        return self
+
+    def __repr__(self) -> str:
+        return "free_dimension()"
+
+
+#: The dimension of a bare number of a formula (`free_dimension`).
+free = free_dimension()
+
+
+def agrees(given: dimension, expected: dimension) -> bool:
+    """Whether a value of the dimension `given` may stand where `expected` is needed: the two are
+    equal, or one of them is free."""
+    return (
+        isinstance(given, free_dimension)
+        or isinstance(expected, free_dimension)
+        or (given == expected)
+    )
+
+
 def _exponent_text(exponent: Fraction) -> str:
     if exponent == 1:
         return ""
@@ -401,12 +436,16 @@ def parse_quantity(text: str) -> tuple[float, dimension]:
 def SI_unit_text(expected: dimension) -> str:
     """The coherent SI unit of a dimension, as a text that `parse_unit` reads back with the factor 1.
 
-    It is the unit of the first standard name of this dimension, so the dimension
+    A dimension of one named unit gives its symbol, so an energy gives "J". Any other
+    dimension gives the unit of the first standard name of this dimension, so the dimension
     of thermal conductivity gives "W/(m*K)" and a dimensionless one "1". Without
     such a name, the text leads with the named unit that leaves the fewest base
     unit factors, or with none when no named unit saves a factor.
     """
-    for entry in _load().values():
+    for symbol in named_units:
+        if _unit_table[symbol][1] == expected:
+            return symbol
+    for entry in _load()[0].values():
         if entry.physical_dimension == expected and parse_unit(entry.unit)[0] == 1.0:
             return entry.unit
 
@@ -437,8 +476,8 @@ def to_SI(
 ) -> float:
     """Converts value to SI and checks its dimension against expected.
 
-    A bare number, or a string that holds only a number, passes only when
-    expected is dimensionless. Every error message starts with key, for
+    A bare number, or a string that holds only a number, is the value in SI units of the
+    dimension of expected. Every error message starts with key, for
     example "properties.Young_modulus.cladding". The messages show
     expected_unit, for example the unit "J/(kg*K)" of a standard name. Without
     expected_unit, they show the SI unit of expected.
@@ -464,14 +503,9 @@ def to_SI(
         if not math.isfinite(number):
             raise InputError(f"{key}: {value!r} is not a finite number")
         shown_value = repr(value)
-    if given == expected:
+    if given == expected or unit is None:
+        # A bare number is the value in SI units.
         return number * factor
-    if unit is None:
-        raise InputError(
-            f'{key}: "{shown_value}" has no unit. '
-            f"It needs a unit of dimension {expected}, "
-            f'for example "{shown_value} {expected_unit}".'
-        )
     if expected.is_dimensionless():
         raise InputError(
             f'{key}: "{shown_value}" has the unit "{unit}" of dimension {given}, '
@@ -486,7 +520,7 @@ def to_SI(
 
 # The vocabulary of standard names
 
-shapes = ("scalar", "vector", "tensor", "scalar_or_tensor")
+shapes = ("scalar", "vector", "tensor", "scalar_or_tensor", "list", "scalar_or_list")
 # The names of the position coordinates of each coordinate system, in the order of the mesh
 # coordinates. Their letters are also the component suffixes, so displacement_z is component
 # (2,) in cartesian and (1,) in axisymmetric coordinates.
@@ -545,21 +579,77 @@ def _entry(name: str, table: dict) -> standard_name:
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class option_name:
+    """One option of the vocabulary: what it takes (kind), the values of a choice or the keys of
+    a block (choices, or None), the bounds of a number (range, or None) and its description."""
+
+    name: str
+    kind: str
+    choices: tuple[str, ...] | None
+    range: str | None
+    description: str
+
+
+def _option(name: str, table: dict) -> option_name:
+    where = f"{standard_names_file.name}, [options.{name}]"
+    unknown_keys = set(table) - {"kind", "choices", "range", "description"}
+    if unknown_keys:
+        raise InputError(f"{where}: unknown keys {sorted(unknown_keys)}")
+    for required in ("kind", "description"):
+        if not isinstance(table.get(required), str) or not table[required]:
+            raise InputError(f"{where}: {required} is a required non-empty string")
+    choices = table.get("choices")
+    if choices is not None and (
+        not isinstance(choices, list) or not all(isinstance(c, str) and c for c in choices)
+    ):
+        raise InputError(f"{where}: choices is a list of non-empty strings when present")
+    return option_name(
+        name=name,
+        kind=table["kind"],
+        choices=None if choices is None else tuple(choices),
+        range=table.get("range"),
+        description=table["description"],
+    )
+
+
 @functools.cache
-def _load() -> dict[str, standard_name]:
+def _load() -> tuple[dict[str, standard_name], dict[str, option_name]]:
     with open(standard_names_file, "rb") as file:
         tables = tomllib.load(file)
     entries = {}
+    options = {}
     for name, table in tables.items():
         if not isinstance(table, dict):
             raise InputError(f"{standard_names_file.name}, {name}: each name is a table")
+        if name == "options":
+            options = {key: _option(key, value) for key, value in table.items()}
+            continue
         entries[name] = _entry(name, table)
-    return entries
+    clash = sorted(set(entries) & set(options))
+    if clash:
+        raise InputError(
+            f"{standard_names_file.name}: {', '.join(clash)} name both a quantity and an option"
+        )
+    return entries, options
 
 
 def standard_names() -> dict[str, standard_name]:
-    """Every entry of the vocabulary by name. The file is read once."""
-    return dict(_load())
+    """Every quantity of the vocabulary by name. The file is read once."""
+    return dict(_load()[0])
+
+
+def option_names() -> dict[str, option_name]:
+    """Every option of the vocabulary by name, the table [options] of the file."""
+    return dict(_load()[1])
+
+
+def option_choices(name: str) -> tuple[str, ...]:
+    """The values of the choice ``name`` of the vocabulary."""
+    choices = _load()[1][name].choices
+    if choices is None:
+        raise InputError(f"{standard_names_file.name}: the option {name} lists no choices")
+    return choices
 
 
 def _letters(coordinate_system: str) -> tuple[str, ...]:
@@ -571,6 +661,13 @@ def _letters(coordinate_system: str) -> tuple[str, ...]:
     return position_names[coordinate_system]
 
 
+# The hoop component of a tensor in axisymmetric coordinates, the direction around the axis, which
+# has no position letter: its suffix and its component, slot 2 of the Voigt vector (voigt_index).
+# Without torsion the components r theta and z theta are zero, so they have no name.
+hoop_suffix = "thetatheta"
+hoop_component = (2, 2)
+
+
 def component_name(
     name: str, component: tuple[int, ...], coordinate_system: str = "cartesian"
 ) -> str:
@@ -580,6 +677,8 @@ def component_name(
     (1,), "axisymmetric") gives "displacement_z".
     """
     letters = _letters(coordinate_system)
+    if coordinate_system == "axisymmetric" and component == hoop_component:
+        return f"{name}_{hoop_suffix}"
     return name + ("_" + "".join(letters[index] for index in component) if component else "")
 
 
@@ -590,14 +689,29 @@ def split_component(
 
     split_component("displacement_x") gives ("displacement", (0,)), split_component("stress_xy")
     gives ("stress", (0, 1)) and split_component("displacement_z", "axisymmetric") gives
-    ("displacement", (1,)). A name whose last word holds a letter outside the position names
-    of the coordinate system gives None.
+    ("displacement", (1,)). In axisymmetric coordinates the hoop component of a tensor takes the
+    suffix thetatheta: split_component("stress_thetatheta", "axisymmetric") gives ("stress",
+    (2, 2)). A name whose last word holds a letter outside the position names of the coordinate
+    system gives None.
     """
     letters = _letters(coordinate_system)
     base_name, _, suffix = name.rpartition("_")
+    if coordinate_system == "axisymmetric" and base_name and suffix == hoop_suffix:
+        return base_name, hoop_component
     if base_name and suffix and all(letter in letters for letter in suffix):
         return base_name, tuple(letters.index(letter) for letter in suffix)
     return None
+
+
+# The Voigt order of the engine's symmetric tensors: xx, yy, zz, yz, xz and xy, or in axisymmetric
+# coordinates rr, zz, the hoop component and rz in the slots 0, 1, 2 and 5.
+_voigt = ((0, 5, 4), (5, 1, 3), (4, 3, 2))
+
+
+def voigt_index(component: tuple[int, int]) -> int:
+    """The slot of the engine's Voigt vector that holds the tensor component (i, j), as
+    split_component gives it: voigt_index((0, 1)) is 5, the slot of xy."""
+    return _voigt[component[0]][component[1]]
 
 
 def lookup(
@@ -612,7 +726,7 @@ def lookup(
     """
     if not isinstance(name, str):
         raise InputError(f"a standard name is a string, got {name!r}")
-    names = _load()
+    names = _load()[0]
     if name in names:
         return names[name], ()
     base_name, component = split_component(name, coordinate_system) or (None, ())
@@ -622,7 +736,7 @@ def lookup(
             letters = position_names[coordinate_system]
             if entry.shape == "vector":
                 allowed = "the components " + ", ".join(f"_{letter}" for letter in letters)
-            elif entry.shape == "scalar":
+            elif entry.shape in ("scalar", "list", "scalar_or_list"):
                 allowed = "no components"
             else:
                 allowed = (

@@ -23,7 +23,7 @@
 // Shear locking is avoided as in the book: the transverse shear terms
 // (phi + dw/dx) are evaluated at the centre of the primal element (selective
 // reduced integration), which `quadrature = midpoint` with
-// `reduced_integration = true` gives.  The structural formulations of the
+// `integration = reduced` gives.  The structural formulations of the
 // Python front end (dualmesh.physics.solid.structures) add each model as a
 // `shear_treatment = exclude` instance and a reduced `shear_treatment = only`
 // one.
@@ -48,11 +48,14 @@ namespace
 
 /// The section stiffnesses at an integration point, with Abar = (D A - B^2)/D and Bbar = B/D of
 /// the mixed models, and the thermal force and moment, the integrals of the thermal stress
-/// through the thickness.
+/// through the thickness.  B_size and MT_size are the sums of the magnitudes of the terms of the
+/// integrals B and M_T, which cancel in a section symmetric about its mid-surface, so that B and
+/// M_T hold their round-off there in place of zero (0 for a section that does not integrate).
 struct Section
 {
   ADReal A, B, D, S, Abar, Bbar;
   ADReal NT = 0.0, MT = 0.0;
+  double B_size = 0.0, MT_size = 0.0;
 };
 
 /// The normal of a beam or a plate, whose mesh lies along x or in the plane z = 0.
@@ -100,7 +103,7 @@ public:
                   "with 'temperature', because no value is right for every problem.");
   }
 
-  /// Set up the law of @p params (youngs_modulus, shear_correction and the parameters of
+  /// Set up the law of @p params (Young_modulus, shear_correction_factor and the parameters of
   /// addParams) for the object @p owner.  A @p plate section (of a plate or a shell) is per unit
   /// width, with the thickness @p height.  A beam section is the rectangle @p width x @p height,
   /// or, with @p area > 0, a homogeneous section of that area and second moment @p inertia.  A
@@ -121,8 +124,8 @@ public:
     _nu = nu;
     _area = area;
     _inertia = inertia;
-    _E.setup(problem, params, "youngs_modulus", owner);
-    _kappa = params.getReal("shear_correction");
+    _E.setup(problem, params, "Young_modulus", owner);
+    _kappa = params.getReal("shear_correction_factor");
     const std::string temperature = params.getString("temperature");
     _T = -1;
     if (!temperature.empty())
@@ -179,6 +182,7 @@ public:
         const ADReal E = _E.valueAt(ctx, x) * _w[k];
         s.A += plate * E;
         s.B += plate * E * _z[k];
+        s.B_size += std::abs(plate * E.value() * _z[k]);
         s.D += plate * E * _z[k] * _z[k];
         s.S += shear * E;
         if (_T >= 0)
@@ -186,6 +190,7 @@ public:
           const ADReal stress = thermal * E * _alpha.valueAt(ctx, x) * dT;
           s.NT += stress;
           s.MT += stress * _z[k];
+          s.MT_size += std::abs(stress.value() * _z[k]);
         }
       }
     }
@@ -257,15 +262,46 @@ shearTreatmentFromName(const std::string & name)
   return std::nullopt;
 }
 
+/// The names of the section stiffnesses, the loads and the foundation of a structural model. A
+/// beam takes quantities per unit length and a plate quantities per unit area, so each has names
+/// of its own, and each name has one unit.
+struct SectionNames
+{
+  std::string axial, coupling, bending, shear, transverse_load, axial_load, foundation;
+};
+
+/// The names of a beam, or with @p plate of a plate.
+const SectionNames &
+sectionNames(bool plate)
+{
+  static const SectionNames beam{"axial_stiffness",
+                                 "coupling_stiffness",
+                                 "bending_stiffness",
+                                 "shear_stiffness",
+                                 "line_load",
+                                 "axial_line_load",
+                                 "foundation_stiffness"};
+  static const SectionNames plate_names{"membrane_stiffness",
+                                        "membrane_bending_coupling",
+                                        "flexural_rigidity",
+                                        "transverse_shear_stiffness",
+                                        "surface_load",
+                                        "in_plane_load",
+                                        "foundation_modulus"};
+  return plate ? plate_names : beam;
+}
+
 /// Shared parameters and variable bookkeeping of the structural models.
 class StructuralKernel : public SectionKernel
 {
 public:
-  static InputParameters validParams()
+  /// The parameters of a beam, or with @p plate of a plate.
+  static InputParameters validParams(bool plate)
   {
+    const SectionNames & n = sectionNames(plate);
     InputParameters p = Kernel::validParams();
     p.addOptional(
-        "youngs_modulus",
+        "Young_modulus",
         ParameterKind::Function,
         0.0,
         "Young's modulus E (Pa) of the material, which gives the section by its material: a "
@@ -275,11 +311,11 @@ public:
         "integrals of the material law through the thickness, with 'through_thickness_points' "
         "Gauss points at every integration point. Default none: the section is given by its "
         "stiffnesses.");
-    p.addOptional("poissons_ratio",
+    p.addOptional("Poisson_ratio",
                   ParameterKind::Real,
                   std::monostate{},
                   "Poisson's ratio nu (dimensionless), with -1 < nu < 1/2. In a plate it sets the "
-                  "hoop and cross-coupling terms of the stress resultants. With youngs_modulus it "
+                  "hoop and cross-coupling terms of the stress resultants. With Young_modulus it "
                   "also sets the plate factor 1/(1 - nu^2) and the shear modulus G = E/(2 (1 + "
                   "nu)). Required by the plate models and by a beam with transverse shear given "
                   "by its material, because no one value suits every material. A beam given by "
@@ -295,144 +331,165 @@ public:
         ParameterKind::RealMap,
         RealMap{},
         "The cross-section of a beam given by its material: {width, height} (m) for a rectangle, "
-        "through whose height the material law is integrated, or {area, second_moment} (m^2 and "
-        "m^4) for a homogeneous section. Default none, because a beam given by its stiffnesses "
-        "needs no section and a plate takes a thickness.");
-    p.addOptional("shear_correction",
+        "through whose height the material law is integrated, or {area, second_moment_of_area} "
+        "(m^2 and m^4) for a homogeneous section. Default none, because a beam given by its "
+        "stiffnesses needs no section and a plate takes a thickness.");
+    p.addOptional("shear_correction_factor",
                   ParameterKind::Real,
                   5.0 / 6.0,
                   "Shear correction factor K_s (dimensionless) of a section given by its material. "
                   "Default 5/6, the value of a homogeneous rectangle, which suits a plate and a "
-                  "rectangular beam section. A beam section given by its area and second_moment "
-                  "has no known shape, so a model with transverse shear needs K_s given.");
+                  "rectangular beam section. A beam section given by its area and "
+                  "second_moment_of_area has no known shape, so a model with transverse shear "
+                  "needs K_s given.");
     MaterialSection::addParams(p);
-    p.addOptional("extensional_stiffness",
+    p.addOptional(n.axial,
                   ParameterKind::Real,
                   std::monostate{},
-                  "Extensional stiffness A, the integral of E dA over the cross-section (N for a "
-                  "beam, N/m for a plate, per unit width). For a plate give the plate stiffness, "
-                  "which contains the factor 1/(1 - nu^2), because the kernel does not add this "
-                  "factor. In the mixed models A enters only through Abar = (D A - B^2)/D. "
-                  "Required for a section given by its stiffnesses.");
-    p.addOptional("coupling_stiffness",
+                  plate ? "Membrane stiffness A (N/m), the integral of E dz through the thickness "
+                          "per unit width. Give the plate stiffness, which contains the factor "
+                          "1/(1 - nu^2), because the kernel does not add this factor. In the mixed "
+                          "model A enters only through Abar = (D A - B^2)/D. Required for a "
+                          "section given by its stiffnesses."
+                        : "Axial stiffness A (N), the integral of E dA over the cross-section. In "
+                          "the mixed models A enters only through Abar = (D A - B^2)/D. Required "
+                          "for a section given by its stiffnesses.");
+    p.addOptional(n.coupling,
                   ParameterKind::Real,
                   0.0,
-                  "Bending-extension coupling stiffness B, the integral of E z dA (N m for a beam, "
-                  "N for a plate), with z measured from the reference surface. In a functionally "
-                  "graded or laminated section B couples the axial and bending equations, and its "
-                  "value depends on where the reference surface lies. Default 0, the value of a "
-                  "section symmetric about its reference surface.");
-    p.addOptional("bending_stiffness",
+                  std::string(plate ? "Membrane-bending coupling B (N), the integral of E z dz "
+                                      "through the thickness per unit width"
+                                    : "Bending-extension coupling stiffness B (N m), the integral "
+                                      "of E z dA over the cross-section") +
+                      ", with z measured from the reference surface. In a functionally graded or "
+                      "laminated section B couples the axial and bending equations, and its value "
+                      "depends on where the reference surface lies. Default 0, the value of a "
+                      "section symmetric about its reference surface.");
+    p.addOptional(n.bending,
                   ParameterKind::Real,
                   std::monostate{},
-                  "Bending stiffness D, the integral of E z^2 dA (N m^2 for a beam, N m for a "
-                  "plate). It must not be zero, because the mixed models divide by it in Abar = "
-                  "(D A - B^2)/D, in Bbar = B/D and in the curvature M/D of the moment equation, "
-                  "with M the bending moment. For a plate give the plate stiffness, which "
-                  "contains 1/(1 - nu^2). Required for a section given by its stiffnesses.");
-    p.addOptional("shear_stiffness",
+                  std::string(plate ? "Flexural rigidity D (N m), the integral of E z^2 dz "
+                                      "through the thickness per unit width. Give the plate "
+                                      "stiffness, which contains 1/(1 - nu^2)."
+                                    : "Bending stiffness D (N m^2), the integral of E z^2 dA over "
+                                      "the cross-section.") +
+                      " It must not be zero, because the mixed models divide by it in Abar = "
+                      "(D A - B^2)/D, in Bbar = B/D and in the curvature M/D of the moment "
+                      "equation, with M the bending moment. Required for a section given by its "
+                      "stiffnesses.");
+    p.addOptional(n.shear,
                   ParameterKind::Real,
                   std::monostate{},
-                  "Transverse shear stiffness S, K_s times the integral of G dA (N for a beam, N/m "
-                  "for a plate), with K_s the shear correction factor, 5/6 for a homogeneous "
-                  "rectangular section. For a section given by its stiffnesses, "
-                  "beam_Timoshenko_displacement, beam_Timoshenko_mixed, "
-                  "circular_plate_first_order and plate_first_order require it. "
-                  "beam_Euler-Bernoulli_mixed and circular_plate_classical_mixed have no "
-                  "transverse shear deformation and refuse it.");
-    p.addOptional("foundation_modulus",
+                  std::string(plate ? "Transverse shear stiffness S (N/m), K_s times the integral "
+                                      "of G dz through the thickness per unit width"
+                                    : "Shear stiffness S (N), K_s times the integral of G dA over "
+                                      "the cross-section") +
+                      ", with K_s the shear correction factor, 5/6 for a homogeneous rectangular "
+                      "section. For a section given by its stiffnesses, "
+                      "beam_Timoshenko_displacement, beam_Timoshenko_mixed, "
+                      "circular_plate_first_order and plate_first_order require it. "
+                      "beam_Euler-Bernoulli_mixed and circular_plate_classical_mixed have no "
+                      "transverse shear deformation and refuse it.");
+    p.addOptional(n.foundation,
                   ParameterKind::Real,
                   0.0,
-                  "Winkler foundation modulus c_f (N/m^2 for a beam, N/m^3 for a plate), which "
-                  "adds the reaction c_f w to the transverse equilibrium. It must not be "
-                  "negative. Default 0: no foundation.");
-    p.setRange("foundation_modulus", ParameterRange::NonNegative);
+                  std::string(plate ? "Winkler foundation modulus c_f (N/m^3)"
+                                    : "Winkler foundation stiffness c_f (N/m^2)") +
+                      ", which adds the reaction c_f w to the transverse equilibrium. It must not "
+                      "be negative. Default 0: no foundation.");
+    p.setRange(n.foundation, ParameterRange::NonNegative);
     p.addOptional(
-        "transverse_load",
+        n.transverse_load,
         ParameterKind::Function,
         0.0,
-        "Distributed load q along the deflection w (N/m for a beam, Pa for a plate), as a "
-        "constant or the name of a function. The transverse equilibrium is -div(V) + c_f w = q, "
-        "with V the transverse shear force, which carries the term N dw/dx of the axial force N "
-        "with von_karman. In the balance law dm/dt + div F = s of w, the load is part of the "
-        "source s = q - c_f w. A positive value pushes the deflection positive. Default 0: no "
-        "load.");
-    p.addOptional("axial_load",
+        std::string(plate ? "Distributed load q along the deflection w per unit area (N/m^2)"
+                          : "Distributed load q along the deflection w per unit length (N/m)") +
+            ", as a constant or the name of a function. The transverse equilibrium is -div(V) + "
+            "c_f w = q, with V the transverse shear force, which carries the term N dw/dx of the "
+            "axial force N with kinematics = von_Karman. In the balance law dm/dt + div F = s of "
+            "w, the load is part of the source s = q - c_f w. A positive value pushes the "
+            "deflection positive. Default 0: no load.");
+    p.addOptional(n.axial_load,
                   ParameterKind::Function,
                   0.0,
-                  "Distributed load f along the axial or radial displacement u (N/m for a beam, Pa "
-                  "for a circular plate), as a constant or the name of a function. It is the right "
-                  "side of the equilibrium of u, -dN/dx = f for a beam with N the axial force, so "
-                  "in the balance law dm/dt + div F = s of u it is part of the source s. The three "
-                  "beam models and the two circular plate models use it. plate_first_order "
-                  "refuses it and takes its in-plane load from 'in_plane_load'. Default 0: no "
-                  "load.");
-    p.addOptional("von_karman",
-                  ParameterKind::Boolean,
-                  false,
-                  "Include the von Karman moderate-rotation nonlinearity: the membrane strain "
-                  "gains the slope term (1/2)(dw/dx)^2 along each axis, and the transverse shear "
-                  "force gains the term N dw/dx. Turn it on when the deflection is of the order "
+                  std::string(plate ? "Distributed radial load f of a circular plate per unit "
+                                      "area of the mid-surface (N/m^2)"
+                                    : "Distributed axial load f of a beam per unit length (N/m)") +
+                      ", along the axial or radial displacement u, as a constant or the name of "
+                      "a function. It is the right side of the equilibrium of u, -dN/dx = f for a "
+                      "beam with N the axial force, so in the balance law dm/dt + div F = s of u "
+                      "it is part of the source s. Default 0: no load.");
+    p.addOptional("kinematics",
+                  ParameterKind::String,
+                  std::string("small"),
+                  "The kinematics: small, the linear theory of small deflections, or von_Karman, "
+                  "the moderate-rotation nonlinearity of von Karman: the membrane strain gains "
+                  "the slope term (1/2)(dw/dx)^2 along each axis, and the transverse shear force "
+                  "gains the term N dw/dx. Choose von_Karman when the deflection is of the order "
                   "of the thickness or larger. It makes the problem nonlinear, and it must be set "
-                  "the same way on every instance of the model. Default false: the linear theory "
-                  "of small deflections.");
+                  "the same way on every instance of the model. Default small.");
     return p;
   }
 
   /// @p shear: whether the model has transverse shear deformation, and so a shear stiffness.
   /// @p plate: whether it is a plate, whose section is per unit width.
   StructuralKernel(const InputParameters & p, bool shear, bool plate)
-      : SectionKernel(p), _B(p.getReal("coupling_stiffness")), _cf(p.getReal("foundation_modulus")),
-        _von_karman(p.getBool("von_karman")), _material(p.isSetByUser("youngs_modulus")),
-        _plate(plate), _has_shear(shear)
+      : SectionKernel(p), _names(sectionNames(plate)), _B(p.getReal(_names.coupling)),
+        _cf(p.getReal(_names.foundation)), _material(p.isSetByUser("Young_modulus")), _plate(plate),
+        _has_shear(shear)
   {
+    const std::string kinematics = p.getString("kinematics");
+    if (kinematics != "small" && kinematics != "von_Karman")
+      throw InputError("'" + name() + "': unknown kinematics '" + kinematics +
+                       "'. Use small or von_Karman.");
+    _von_karman = kinematics == "von_Karman";
     // A plate takes nu in its stress resultants, and a beam with transverse shear given by its
     // material takes it in its shear modulus. No other model uses it, so it stays unset there.
-    if (p.isSet("poissons_ratio"))
+    if (p.isSet("Poisson_ratio"))
     {
-      _nu = p.getReal("poissons_ratio");
+      _nu = p.getReal("Poisson_ratio");
       if (!(_nu > -1.0 && _nu < 0.5))
-        throw InputError("'" + name() + "': poissons_ratio must lie in (-1, 0.5).");
+        throw InputError("'" + name() + "': Poisson_ratio must lie in (-1, 0.5).");
     }
     else if (_plate)
       throw InputError("'" + name() +
-                       "': give the poissons_ratio of the plate, which sets the hoop and "
+                       "': give the Poisson_ratio of the plate, which sets the hoop and "
                        "cross-coupling terms of its stress resultants (and, for a section given "
                        "by its material, the plate factor 1/(1 - nu^2)), because no one value "
                        "suits every material.");
     else if (_material && _has_shear)
       throw InputError("'" + name() +
-                       "': give the poissons_ratio of the beam, which sets the shear modulus G = "
+                       "': give the Poisson_ratio of the beam, which sets the shear modulus G = "
                        "E/(2 (1 + nu)) of its transverse shear, because no one value suits every "
                        "material.");
     if (_material)
     {
-      for (const char * k :
-           {"extensional_stiffness", "coupling_stiffness", "bending_stiffness", "shear_stiffness"})
+      for (const auto & k : {_names.axial, _names.coupling, _names.bending, _names.shear})
         if (p.isSetByUser(k))
           throw InputError("'" + name() +
-                           "': give the section by its material (youngs_modulus) or "
+                           "': give the section by its material (Young_modulus) or "
                            "by its stiffnesses, not both.");
       return;
     }
     // A section given by its stiffnesses: every stiffness the model uses is required.
-    std::vector<std::string> needed = {"extensional_stiffness", "bending_stiffness"};
+    std::vector<std::string> needed = {_names.axial, _names.bending};
     if (_has_shear)
-      needed.push_back("shear_stiffness");
+      needed.push_back(_names.shear);
     for (const auto & k : needed)
       if (!p.isSet(k))
         throw InputError("'" + name() + "': give '" + k +
                          "', which this model needs when the section is given by its "
-                         "stiffnesses, or give the section by its material (youngs_modulus).");
-    if (!_has_shear && p.isSetByUser("shear_stiffness"))
+                         "stiffnesses, or give the section by its material (Young_modulus).");
+    if (!_has_shear && p.isSetByUser(_names.shear))
       throw InputError("'" + name() +
                        "': this model has no transverse shear deformation, so it "
-                       "takes no 'shear_stiffness'.");
-    _A = p.getReal("extensional_stiffness");
-    _D = p.getReal("bending_stiffness");
-    _S = _has_shear ? p.getReal("shear_stiffness") : 0.0;
+                       "takes no '" +
+                       _names.shear + "'.");
+    _A = p.getReal(_names.axial);
+    _D = p.getReal(_names.bending);
+    _S = _has_shear ? p.getReal(_names.shear) : 0.0;
     if (_D == 0.0)
-      throw InputError("'bending_stiffness' must be non-zero.");
+      throw InputError("'" + _names.bending + "' must be non-zero.");
     _Abar = (_D * _A - _B * _B) / _D;
     _Bbar = _B / _D;
   }
@@ -440,14 +497,15 @@ public:
   void initialSetup(Problem & problem) override
   {
     Kernel::initialSetup(problem);
-    _q = getFunction(problem, "transverse_load");
-    _f = getFunction(problem, "axial_load");
+    _q = getFunction(problem, _names.transverse_load);
+    if (scalarAxialLoad())
+      _f = getFunction(problem, _names.axial_load);
     if (!_material)
     {
       if (!_params.getString("temperature").empty())
         throw InputError("'" + name() +
                          "': a thermal strain needs the section given by its material "
-                         "(youngs_modulus), whose law it integrates through the thickness.");
+                         "(Young_modulus), whose law it integrates through the thickness.");
       return;
     }
     const RealMap section = _params.getRealMap("cross_section");
@@ -466,24 +524,85 @@ public:
       width = section.at("width");
       height = section.at("height");
     }
-    else if (has("area") && has("second_moment") && section.size() == 2)
+    else if (has("area") && has("second_moment_of_area") && section.size() == 2)
     {
       area = section.at("area");
-      inertia = section.at("second_moment");
-      if (_has_shear && !_params.isSetByUser("shear_correction"))
+      inertia = section.at("second_moment_of_area");
+      if (_has_shear && !_params.isSetByUser("shear_correction_factor"))
         throw InputError("'" + name() +
-                         "': a section given by its area and second_moment has no known shape, so "
-                         "give its 'shear_correction' (5/6 for a rectangle, 0.9 for a solid "
-                         "circle).");
+                         "': a section given by its area and second_moment_of_area has no known "
+                         "shape, so give its 'shear_correction_factor' (5/6 for a rectangle, 0.9 "
+                         "for a solid circle).");
     }
     else
       throw InputError("'" + name() +
                        "': give the cross_section of the beam as {width, height} "
-                       "or {area, second_moment}.");
+                       "or {area, second_moment_of_area}.");
     _law.setup(problem, _params, name(), _plate, _has_shear, _nu, width, height, area, inertia);
   }
 
+  void computeFlux(const QpContext & ctx, ADVector3 & F) const override
+  {
+    flux(ctx, section(ctx), F);
+  }
+  ADReal computeSource(const QpContext & ctx) const override { return source(ctx, section(ctx)); }
+  /// The size of the terms of the flux @p F: its magnitude, and the size of the terms of the
+  /// section integrals B, B/D and M_T in it.  Each of them enters F linearly, so F evaluated with
+  /// one of them raised by the size of its terms differs from F by the size of that term of F.
+  /// For a section symmetric about its mid-surface the three hold round-off in place of zero, and
+  /// so do the equations of a deflection and a moment that vanish (a homogeneous plate heated
+  /// uniformly), whose terms then have no other size (NonlinearSolve::equationsConverged).
+  void fluxTermSize(const QpContext & ctx, const ADVector3 & F, double size[3]) const override
+  {
+    Kernel::fluxTermSize(ctx, F, size);
+    const Section s = section(ctx);
+    for (const Section & raised : raisedSections(s))
+    {
+      ADVector3 G{ADReal(0.0), ADReal(0.0), ADReal(0.0)};
+      flux(ctx, raised, G);
+      for (int d = 0; d < 3; ++d)
+        size[d] += std::abs(G[d].value() - F[d].value());
+    }
+  }
+  /// The size of the terms of the source @p S, as fluxTermSize takes them.
+  double sourceTermSize(const QpContext & ctx, const ADReal & S) const override
+  {
+    double size = Kernel::sourceTermSize(ctx, S);
+    const Section s = section(ctx);
+    for (const Section & raised : raisedSections(s))
+      size += std::abs(source(ctx, raised).value() - S.value());
+    return size;
+  }
+
 protected:
+  /// The flux and the source of the equation of this instance at the point of @p ctx, with the
+  /// section @p s there.
+  virtual void flux(const QpContext & ctx, const Section & s, ADVector3 & F) const = 0;
+  virtual ADReal source(const QpContext & ctx, const Section & s) const = 0;
+
+  /// The section @p s with one of B, B/D and M_T raised by the size of its terms, for each of
+  /// them whose terms have a size (fluxTermSize).
+  static std::vector<Section> raisedSections(const Section & s)
+  {
+    std::vector<Section> out;
+    if (s.B_size > 0.0)
+    {
+      out.push_back(s);
+      out.back().B += s.B_size;
+      out.push_back(s);
+      out.back().Bbar += s.B_size / std::abs(s.D.value());
+    }
+    if (s.MT_size > 0.0)
+    {
+      out.push_back(s);
+      out.back().MT += s.MT_size;
+    }
+    return out;
+  }
+
+  /// Whether the load along u is one function, as the beams and the circular plates take it.
+  virtual bool scalarAxialLoad() const { return true; }
+
   static ShearTreatment shearTreatment(const std::string & name)
   {
     if (const auto treatment = shearTreatmentFromName(name))
@@ -543,7 +662,7 @@ protected:
     if (!_material)
       throw InputError("'" + name() +
                        "': the stress needs the section given by its material "
-                       "(youngs_modulus). A section given by its stiffnesses "
+                       "(Young_modulus). A section given by its stiffnesses "
                        "has no material law to evaluate.");
     return _law.materialAt(ctx, z, kUp);
   }
@@ -568,11 +687,14 @@ protected:
     return {E * (e0 + z * k - free)};
   }
 
+  /// The names of the section stiffnesses and the loads of this model.
+  const SectionNames & _names;
   double _A = 0.0, _B, _D = 0.0, _S = 0.0, _cf;
   double _Abar = 0.0, _Bbar = 0.0;
   /// Poisson's ratio, NaN in a model that does not use it.
   double _nu = std::numeric_limits<double>::quiet_NaN();
-  bool _von_karman;
+  /// The kinematics is von_Karman (true) or small (false).
+  bool _von_karman = false;
   FunctionPtr _q, _f;
   /// The section is given by its material, and it is a plate section (per unit width).
   bool _material = false, _plate = false;
@@ -594,7 +716,7 @@ class BeamMixed : public StructuralKernel
 public:
   static InputParameters validParams()
   {
-    InputParameters p = StructuralKernel::validParams();
+    InputParameters p = StructuralKernel::validParams(false);
     p.addRequired(
         "axial_displacement",
         ParameterKind::String,
@@ -634,9 +756,8 @@ public:
     return s.Abar * axialStrain(ctx, _u, _w) + s.Bbar * (ctx.value(_m) + s.MT) - s.NT;
   }
 
-  void computeFlux(const QpContext & ctx, ADVector3 & F) const override
+  void flux(const QpContext & ctx, const Section & s, ADVector3 & F) const override
   {
-    const Section s = section(ctx);
     if (_eq == 0)
       F[0] = axialForce(ctx, s);
     else if (_eq == 1)
@@ -653,9 +774,8 @@ public:
     }
   }
 
-  ADReal computeSource(const QpContext & ctx) const override
+  ADReal source(const QpContext & ctx, const Section & s) const override
   {
-    const Section s = section(ctx);
     if (_eq == 0)
       return ADReal(-ctx.data_fraction * _f->value(ctx.x, ctx.time));
     if (_eq == 1)
@@ -688,7 +808,7 @@ public:
         "assembles one of the three second-order equations: the axial equilibrium -dN/dx = f, "
         "the transverse equilibrium -dV/dx + c_f w = q and the moment equation, which relates "
         "the curvature to M/D. Here N is the axial force, V = dM/dx + N dw/dx the shear force, f "
-        "the axial load, q the transverse load, c_f the foundation modulus and D the bending "
+        "the axial load, q the transverse load, c_f the foundation stiffness and D the bending "
         "stiffness. The natural boundary quantities are N, V and the slope dw/dx.");
     return p;
   }
@@ -720,13 +840,13 @@ class BeamTimoshenkoDisplacement : public StructuralKernel
 public:
   static InputParameters validParams()
   {
-    InputParameters p = StructuralKernel::validParams();
+    InputParameters p = StructuralKernel::validParams(false);
     p.setClassDescription(
         "Displacement Timoshenko beam model in terms of the axial displacement u, the deflection "
         "w and the rotation phi of the cross-section. The shear force is V = S (phi + dw/dx), "
         "with S the shear stiffness. Integrate the shear term at the centre of the element to "
         "avoid shear locking of a thin beam: add the kernel of the rotation equation with "
-        "quadrature = midpoint and reduced_integration = true, as solid_mechanics does for "
+        "quadrature = midpoint and integration = reduced, as solid_mechanics does for "
         "formulation = beam with beam_formulation = displacement.");
     p.addRequired(
         "axial_displacement",
@@ -736,11 +856,12 @@ public:
                   ParameterKind::String,
                   "Name of the variable holding the transverse deflection w (m), measured positive "
                   "in the direction in which a positive transverse load acts.");
-    p.addRequired("rotation",
+    p.addRequired("section_rotation",
                   ParameterKind::String,
                   "Name of the variable holding the rotation phi (rad) of the cross-section, "
                   "positive when it adds to the slope dw/dx in the shear strain phi + dw/dx.");
-    addModelVariables(p, {"axial_displacement", "transverse_displacement", "rotation"}, "model");
+    addModelVariables(
+        p, {"axial_displacement", "transverse_displacement", "section_rotation"}, "model");
     return p;
   }
   explicit BeamTimoshenkoDisplacement(const InputParameters & p) : StructuralKernel(p, true, false)
@@ -752,8 +873,8 @@ public:
     StructuralKernel::initialSetup(problem);
     _u = problem.variableIndex(_params.getString("axial_displacement"));
     _w = problem.variableIndex(_params.getString("transverse_displacement"));
-    _phi = problem.variableIndex(_params.getString("rotation"));
-    _eq = equationFor({"axial_displacement", "transverse_displacement", "rotation"});
+    _phi = problem.variableIndex(_params.getString("section_rotation"));
+    _eq = equationFor({"axial_displacement", "transverse_displacement", "section_rotation"});
   }
 
   bool hasFlux() const override { return true; }
@@ -768,9 +889,8 @@ public:
     return s.S * (ctx.value(_phi) + ctx.gradient(_w)[0]);
   }
 
-  void computeFlux(const QpContext & ctx, ADVector3 & F) const override
+  void flux(const QpContext & ctx, const Section & s, ADVector3 & F) const override
   {
-    const Section s = section(ctx);
     if (_eq == 0)
       F[0] = axialForce(ctx, s);
     else if (_eq == 1)
@@ -783,9 +903,8 @@ public:
       F[0] = s.B * axialStrain(ctx, _u, _w) + s.D * ctx.gradient(_phi)[0] - s.MT;
   }
 
-  ADReal computeSource(const QpContext & ctx) const override
+  ADReal source(const QpContext & ctx, const Section & s) const override
   {
-    const Section s = section(ctx);
     if (_eq == 0)
       return ADReal(-ctx.data_fraction * _f->value(ctx.x, ctx.time));
     if (_eq == 1)
@@ -812,7 +931,7 @@ class CircularPlateFirstOrder : public StructuralKernel
 public:
   static InputParameters validParams()
   {
-    InputParameters p = StructuralKernel::validParams();
+    InputParameters p = StructuralKernel::validParams(true);
     p.setClassDescription(
         "First-order shear deformation (Mindlin) model of an axisymmetric circular plate in terms "
         "of the radial displacement u, the deflection w and the rotation phi_r of the normal. Use "
@@ -826,7 +945,7 @@ public:
                   ParameterKind::String,
                   "Name of the variable holding the transverse deflection w (m), measured positive "
                   "in the direction in which a positive transverse load acts.");
-    p.addRequired("rotation",
+    p.addRequired("section_rotation",
                   ParameterKind::String,
                   "Name of the variable holding the rotation phi_r (rad) of the normal in the (r, "
                   "z) plane, positive when it adds to the slope dw/dr in the shear resultant Q_r = "
@@ -837,10 +956,11 @@ public:
                   "Which terms this instance contributes: 'include' (all of them), 'exclude' "
                   "(every term but the transverse shear force) or 'only' (the transverse shear "
                   "force alone). An 'exclude' instance and an 'only' instance with quadrature = "
-                  "midpoint and reduced_integration = true integrate the shear terms at the "
+                  "midpoint and integration = reduced integrate the shear terms at the "
                   "element centre, which removes shear locking in thin plates. Default include: "
                   "one instance assembles the whole model.");
-    addModelVariables(p, {"radial_displacement", "transverse_displacement", "rotation"}, "model");
+    addModelVariables(
+        p, {"radial_displacement", "transverse_displacement", "section_rotation"}, "model");
     return p;
   }
   explicit CircularPlateFirstOrder(const InputParameters & p)
@@ -855,16 +975,15 @@ public:
       throw InputError("circular_plate_first_order needs coordinates = 'axisymmetric'.");
     _u = problem.variableIndex(_params.getString("radial_displacement"));
     _w = problem.variableIndex(_params.getString("transverse_displacement"));
-    _phi = problem.variableIndex(_params.getString("rotation"));
-    _eq = equationFor({"radial_displacement", "transverse_displacement", "rotation"});
+    _phi = problem.variableIndex(_params.getString("section_rotation"));
+    _eq = equationFor({"radial_displacement", "transverse_displacement", "section_rotation"});
   }
 
   bool hasFlux() const override { return true; }
   bool hasSource() const override { return true; }
 
-  void computeFlux(const QpContext & ctx, ADVector3 & F) const override
+  void flux(const QpContext & ctx, const Section & s, ADVector3 & F) const override
   {
-    const Section s = section(ctx);
     const bool shear_only = _shear == ShearTreatment::Only;
     const bool no_shear = _shear == ShearTreatment::Exclude;
     const Resultants r = resultants(ctx, s);
@@ -880,9 +999,8 @@ public:
       F[0] = shear_only ? ADReal(0.0) : r.m_rr;
   }
 
-  ADReal computeSource(const QpContext & ctx) const override
+  ADReal source(const QpContext & ctx, const Section & s) const override
   {
-    const Section s = section(ctx);
     const bool shear_only = _shear == ShearTreatment::Only;
     const bool no_shear = _shear == ShearTreatment::Exclude;
     const double r = ctx.x[0];
@@ -992,7 +1110,7 @@ class CircularPlateClassicalMixed : public StructuralKernel
 public:
   static InputParameters validParams()
   {
-    InputParameters p = StructuralKernel::validParams();
+    InputParameters p = StructuralKernel::validParams(true);
     p.setClassDescription(
         "Mixed classical (Kirchhoff) plate model of an axisymmetric circular plate in terms of "
         "the radial displacement u, the deflection w and the radial bending moment M_rr, the "
@@ -1082,9 +1200,8 @@ private:
   }
 
 public:
-  void computeFlux(const QpContext & ctx, ADVector3 & F) const override
+  void flux(const QpContext & ctx, const Section & s, ADVector3 & F) const override
   {
-    const Section s = section(ctx);
     if (_eq == 0)
       F[0] = radialForce(ctx, s);
     else if (_eq == 1)
@@ -1097,9 +1214,8 @@ public:
       F[0] = ctx.gradient(_w)[0];
   }
 
-  ADReal computeSource(const QpContext & ctx) const override
+  ADReal source(const QpContext & ctx, const Section & s) const override
   {
-    const Section s = section(ctx);
     const double r = ctx.x[0];
     if (_eq == 0)
       return overRadius(hoopForce(ctx, s), r) - ctx.data_fraction * _f->value(ctx.x, ctx.time);
@@ -1141,7 +1257,7 @@ class PlateFirstOrder : public StructuralKernel
 public:
   static InputParameters validParams()
   {
-    InputParameters p = StructuralKernel::validParams();
+    InputParameters p = StructuralKernel::validParams(true);
     p.setClassDescription(
         "First-order shear deformation (Mindlin) plate model with five variables, the in-plane "
         "displacements u and v, the deflection w and the rotations phi_x and phi_y of the normal, "
@@ -1149,7 +1265,7 @@ public:
         "B and D, which contain 1/(1 - nu^2), and the shear stiffness S. The transverse shear "
         "forces are Q = S (phi + grad w). For a thin plate, integrate the shear terms at the "
         "element centre with two instances, as 'shear_treatment' describes.");
-    p.addRequired("in_plane_displacements",
+    p.addRequired("in_plane_displacement",
                   ParameterKind::StringList,
                   "The two variables of the in-plane displacements (m), in the order u along x, v "
                   "along y. Any other count is an error.");
@@ -1157,7 +1273,7 @@ public:
                   ParameterKind::String,
                   "Name of the variable holding the transverse deflection w (m), measured positive "
                   "in the direction in which a positive transverse load acts.");
-    p.addRequired("rotations",
+    p.addRequired("section_rotation",
                   ParameterKind::StringList,
                   "The two variables of the rotations (rad) of the normal in the x-z and y-z "
                   "planes, in the order phi_x, phi_y. phi_x is positive when it adds to dw/dx in "
@@ -1168,38 +1284,33 @@ public:
                   "Which terms this instance contributes: 'include' (all of them), 'exclude' "
                   "(every term but the transverse shear forces) or 'only' (the transverse shear "
                   "forces alone). An 'exclude' instance and an 'only' instance with quadrature = "
-                  "midpoint and reduced_integration = true integrate the shear terms at the "
+                  "midpoint and integration = reduced integrate the shear terms at the "
                   "element centre, which removes shear locking in thin plates. Default include: "
                   "one instance assembles the whole model.");
     p.addOptional(
         "in_plane_load",
         ParameterKind::StringList,
         std::vector<std::string>{"0", "0"},
-        "Distributed in-plane load (f_x, f_y) (Pa), each a number, a registered function or an "
-        "expression of x, y, z, t and the fields. It is the right side of the in-plane "
-        "equilibrium -div(N) = f, with N the in-plane force, so in the balance law dm/dt + div F "
-        "= s of u and v it is part of the source s. It replaces the inherited 'axial_load', which "
-        "this model refuses. Default 0, 0: no load.");
+        "Distributed in-plane load (f_x, f_y) per unit area (N/m^2), each a number, a registered "
+        "function or an expression of x, y, z, t and the fields. It is the right side of the "
+        "in-plane equilibrium -div(N) = f, with N the in-plane force, so in the balance law "
+        "dm/dt + div F = s of u and v it is part of the source s. Default 0, 0: no load.");
     addModelVariables(
-        p, {"in_plane_displacements", "transverse_displacement", "rotations"}, "model");
+        p, {"in_plane_displacement", "transverse_displacement", "section_rotation"}, "model");
     return p;
   }
   explicit PlateFirstOrder(const InputParameters & p)
       : StructuralKernel(p, true, true), _shear(shearTreatment(p.getString("shear_treatment")))
   {
-    if (p.isSetByUser("axial_load"))
-      throw InputError("'" + this->name() +
-                       "': a plate takes its in-plane load (f_x, f_y) as 'in_plane_load', not "
-                       "'axial_load'.");
   }
 
   void initialSetup(Problem & problem) override
   {
     StructuralKernel::initialSetup(problem);
-    const auto in_plane = _params.getStringList("in_plane_displacements");
-    const auto rotations = _params.getStringList("rotations");
+    const auto in_plane = _params.getStringList("in_plane_displacement");
+    const auto rotations = _params.getStringList("section_rotation");
     if (in_plane.size() != 2 || rotations.size() != 2)
-      throw InputError("'in_plane_displacements' and 'rotations' need two names each.");
+      throw InputError("'in_plane_displacement' and 'section_rotation' need two names each.");
     _u = problem.variableIndex(in_plane[0]);
     _v = problem.variableIndex(in_plane[1]);
     _w = problem.variableIndex(_params.getString("transverse_displacement"));
@@ -1228,6 +1339,10 @@ public:
 
   bool hasFlux() const override { return true; }
   bool hasSource() const override { return _eq >= 2 || _shear != ShearTreatment::Only; }
+
+protected:
+  /// The in-plane load of a plate is the vector 'in_plane_load', (f_x, f_y).
+  bool scalarAxialLoad() const override { return false; }
 
 private:
   struct Resultants
@@ -1264,9 +1379,8 @@ private:
   }
 
 public:
-  void computeFlux(const QpContext & ctx, ADVector3 & F) const override
+  void flux(const QpContext & ctx, const Section & s, ADVector3 & F) const override
   {
-    const Section s = section(ctx);
     const Resultants r = resultants(ctx, s);
     if (_shear == ShearTreatment::Only && _eq != 2)
       return; // the shear forces appear only in the transverse equation
@@ -1306,9 +1420,8 @@ public:
     }
   }
 
-  ADReal computeSource(const QpContext & ctx) const override
+  ADReal source(const QpContext & ctx, const Section & s) const override
   {
-    const Section s = section(ctx);
     const bool shear_only = _shear == ShearTreatment::Only;
     switch (_eq)
     {
@@ -1375,33 +1488,34 @@ public:
         "carry the axial force N = E A epsilon and no bending, with epsilon = e . du/dl the "
         "stretch along the unit direction e of the bar and l the length along it (m). In the "
         "balance law dm/dt + div F = s of the displacement u_i, the flux is F = -N e_i e and the "
-        "source is A b_i, with b the 'body_force' per unit volume, which the area turns into a "
+        "source is A b_i, with b the 'body_force_density' per unit volume, which the area turns "
+        "into a "
         "load per unit length.");
-    p.addRequired("displacements",
+    p.addRequired("displacement",
                   ParameterKind::StringList,
                   "The displacement variables (m), one per dimension of space, in the order of the "
                   "coordinate axes.");
-    p.addRequired("youngs_modulus", ParameterKind::Real, "Young's modulus E (Pa).");
-    p.setRange("youngs_modulus", ParameterRange::Positive);
+    p.addRequired("Young_modulus", ParameterKind::Real, "Young's modulus E (Pa).");
+    p.setRange("Young_modulus", ParameterRange::Positive);
     p.addRequired("area", ParameterKind::Real, "The area A of the cross-section (m^2).");
     p.setRange("area", ParameterRange::Positive);
-    p.addOptional("body_force",
+    p.addOptional("body_force_density",
                   ParameterKind::RealList,
                   std::vector<double>{},
                   "The body force b per unit volume (N/m^3), one value per displacement. Default "
                   "none: no distributed load.");
-    addModelVariables(p, {"displacements"}, "member");
+    addModelVariables(p, {"displacement"}, "member");
     return p;
   }
   explicit Truss(const InputParameters & p)
-      : Kernel(p), _EA(p.getReal("youngs_modulus") * p.getReal("area")), _area(p.getReal("area"))
+      : Kernel(p), _EA(p.getReal("Young_modulus") * p.getReal("area")), _area(p.getReal("area"))
   {
   }
   void initialSetup(Problem & problem) override
   {
     Kernel::initialSetup(problem);
     _mesh = &problem.mesh();
-    const auto names = _params.getStringList("displacements");
+    const auto names = _params.getStringList("displacement");
     if (static_cast<int>(names.size()) != _mesh->spaceDimension())
       throw InputError("'" + name() + "': a truss takes one displacement per dimension of space.");
     _disp.clear();
@@ -1410,9 +1524,9 @@ public:
     _eq = indexOf(names, variableName());
     if (_eq < 0)
       throw InputError("'" + name() + "': its variable is none of the displacements.");
-    const auto force = _params.getRealList("body_force");
+    const auto force = _params.getRealList("body_force_density");
     if (!force.empty() && force.size() != names.size())
-      throw InputError("'" + name() + "': 'body_force' takes one value per displacement.");
+      throw InputError("'" + name() + "': 'body_force_density' takes one value per displacement.");
     _force = force.empty() ? 0.0 : force[_eq];
   }
   bool hasFlux() const override { return true; }
@@ -1478,15 +1592,16 @@ public:
         "plate_first_order given by its material: the membrane, coupling, bending and shear "
         "stiffnesses and the thermal force and moment are the integrals of the material law "
         "through the thickness H, so a graded section and a thermal strain enter as in a plate. "
-        "'body_force' is the load per unit volume, which the thickness turns into a load per "
+        "'body_force_density' is the load per unit volume, which the thickness turns into a load "
+        "per "
         "unit area.");
-    p.addRequired("displacements",
+    p.addRequired("displacement",
                   ParameterKind::StringList,
                   "The displacement variables (m) along x, y and z.");
-    p.addRequired("rotations",
+    p.addRequired("rotation",
                   ParameterKind::StringList,
                   "The rotation variables (rad) about the global axes x, y and z.");
-    p.addRequired("youngs_modulus",
+    p.addRequired("Young_modulus",
                   ParameterKind::Function,
                   "Young's modulus E (Pa): a constant, a function, or an expression of the fields, "
                   "the properties and the coordinates. It is evaluated at the point x + z n "
@@ -1494,19 +1609,19 @@ public:
                   "of the facet and z (m) the height above the mid-surface, so that on a flat "
                   "shell in the plane z = 0 an expression of z gives the functionally graded "
                   "section of a plate.");
-    p.addRequired("poissons_ratio",
+    p.addRequired("Poisson_ratio",
                   ParameterKind::Real,
                   "Poisson's ratio nu (dimensionless), with -1 < nu < 1/2.");
     p.addRequired("thickness", ParameterKind::Real, "The thickness H (m).");
     p.setRange("thickness", ParameterRange::Positive);
-    p.addOptional("shear_correction",
+    p.addOptional("shear_correction_factor",
                   ParameterKind::Real,
                   5.0 / 6.0,
                   "The shear correction factor K_s (dimensionless). Default 5/6, the value of a "
                   "homogeneous section.");
-    p.setRange("shear_correction", ParameterRange::Positive);
+    p.setRange("shear_correction_factor", ParameterRange::Positive);
     MaterialSection::addParams(p);
-    p.addOptional("body_force",
+    p.addOptional("body_force_density",
                   ParameterKind::RealList,
                   std::vector<double>{},
                   "The body force per unit volume (N/m^3) along x, y and z. Default none: no "
@@ -1517,14 +1632,14 @@ public:
                   "Which terms this instance contributes: 'include' (all of them), 'exclude' (all "
                   "but the transverse shear) or 'only' (the transverse shear alone). An 'exclude' "
                   "instance and an 'only' instance with quadrature = midpoint and "
-                  "reduced_integration = true integrate the shear at the centre of the element, "
+                  "integration = reduced integrate the shear at the centre of the element, "
                   "which keeps thin shells free of shear locking. Default include: one instance "
                   "assembles every term.");
-    addModelVariables(p, {"displacements", "rotations"}, "member");
+    addModelVariables(p, {"displacement", "rotation"}, "member");
     return p;
   }
   explicit Shell(const InputParameters & p)
-      : Kernel(p), _nu(p.getReal("poissons_ratio")), _h(p.getReal("thickness"))
+      : Kernel(p), _nu(p.getReal("Poisson_ratio")), _h(p.getReal("thickness"))
   {
     if (!(_nu > -1.0 && _nu < 0.5))
       throw InputError("'" + name() + "': Poisson's ratio must lie between -1 and 0.5.");
@@ -1544,8 +1659,8 @@ public:
       if (activeOnBlock(el.block) && el.type != ElementType::Quad4)
         throw InputError("'" + name() + "': a shell is a flat facet of four nodes, so it takes " +
                          "Quad4 elements, not " + elementTypeName(el.type) + ".");
-    auto names = _params.getStringList("displacements");
-    const auto rotations = _params.getStringList("rotations");
+    auto names = _params.getStringList("displacement");
+    const auto rotations = _params.getStringList("rotation");
     if (names.size() != 3 || rotations.size() != 3)
       throw InputError("'" + name() + "': a shell takes three displacements and three rotations.");
     names.insert(names.end(), rotations.begin(), rotations.end());
@@ -1556,9 +1671,9 @@ public:
     if (_eq < 0)
       throw InputError("'" + name() +
                        "': its variable is none of the displacements and rotations.");
-    const auto force = _params.getRealList("body_force");
+    const auto force = _params.getRealList("body_force_density");
     if (!force.empty() && force.size() != 3)
-      throw InputError("'" + name() + "': 'body_force' takes three values, in x, y and z.");
+      throw InputError("'" + name() + "': 'body_force_density' takes three values, in x, y and z.");
     _force = force.empty() || _eq >= 3 ? 0.0 : force[_eq];
     _law.setup(problem, _params, name(), true, true, _nu, 1.0, _h, 0.0, 0.0);
   }

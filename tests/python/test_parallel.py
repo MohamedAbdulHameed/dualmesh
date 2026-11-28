@@ -22,7 +22,7 @@ def conduction_problem(problem):
     convection on the other two."""
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature", diffusivity=2.5)
-    problem.add_kernel("body_force", variable="temperature", value=40.0)
+    problem.add_kernel("body_force", variable="temperature", source=40.0)
     problem.add_boundary_condition(
         "Dirichlet",
         ["left", "bottom"],
@@ -43,9 +43,9 @@ def conduction_problem(problem):
     "solver",
     [
         {},
-        {"petsc_options": "-ksp_type preonly -pc_type lu -pc_factor_mat_solver_type mumps"},
-        {"petsc_options": "-ksp_type gmres -pc_type asm -sub_pc_type ilu"},
-        {"petsc_options": "-ksp_type gmres -pc_type gamg"},
+        {"PETSc_options": "-ksp_type preonly -pc_type lu -pc_factor_mat_solver_type mumps"},
+        {"PETSc_options": "-ksp_type gmres -pc_type asm -sub_pc_type ilu"},
+        {"PETSc_options": "-ksp_type gmres -pc_type gamg"},
     ],
     ids=["automatic", "lu", "schwarz", "gamg"],
 )
@@ -56,12 +56,12 @@ def test_distributed_path_reproduces_the_serial_answer(method, solver, gather_sc
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 12, 12)
 
     # Under mpirun a problem is distributed by default, so the reference is made serial explicitly.
-    serial = dualmesh.Problem(mesh, method=method, distributed=False)
+    serial = dualmesh.engine.Problem(mesh, method=method, distributed=False)
     conduction_problem(serial)
     serial.solve()
     expected = serial.values("temperature")
 
-    distributed = dualmesh.Problem(
+    distributed = dualmesh.engine.Problem(
         mesh, method=method, distributed=True, gather_scatter=gather_scatter
     )
     conduction_problem(distributed)
@@ -89,12 +89,12 @@ def test_distributed_transient_reproduces_the_serial_answer():
             value=0.0,
         )
 
-    serial = dualmesh.Problem(mesh, distributed=False)
+    serial = dualmesh.engine.Problem(mesh, distributed=False)
     define(serial)
     serial.solve_transient(end_time=0.02, time_step=0.002, time_scheme="Crank-Nicolson")
     expected = serial.values("temperature")
 
-    distributed = dualmesh.Problem(mesh, distributed=True)
+    distributed = dualmesh.engine.Problem(mesh, distributed=True)
     define(distributed)
     distributed.solve_transient(end_time=0.02, time_step=0.002, time_scheme="Crank-Nicolson")
     got = numpy.asarray(distributed.gathered_values("temperature"))
@@ -112,7 +112,7 @@ def test_threading_does_not_change_the_answer(method):
     results = {}
     for threads in (1, 4):
         mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 40, 40)
-        problem = dualmesh.Problem(mesh, method=method, distributed=False)
+        problem = dualmesh.engine.Problem(mesh, method=method, distributed=False)
         conduction_problem(problem)
         problem.set_num_threads(threads)
         problem.solve()
@@ -127,10 +127,10 @@ def test_a_linear_solve_that_cannot_converge_says_what_to_try():
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=1.0, y_min=0.0, y_max=1.0, num_x_elements=8, num_y_elements=8
     )
-    problem = dualmesh.Problem(mesh, distributed=True)
+    problem = dualmesh.engine.Problem(mesh, distributed=True)
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
-    problem.add_kernel("body_force", variable="u", value=1.0)
+    problem.add_kernel("body_force", variable="u", source=1.0)
     problem.add_boundary_condition(
         "Dirichlet",
         mesh.sideset_names(),
@@ -139,7 +139,7 @@ def test_a_linear_solve_that_cannot_converge_says_what_to_try():
     )
     with pytest.raises(RuntimeError, match="did not converge.*PETSc_options"):
         problem.solve(
-            petsc_options="-ksp_type gmres -pc_type jacobi -ksp_max_it 2", linear_tolerance=1e-14
+            PETSc_options="-ksp_type gmres -pc_type jacobi -ksp_max_it 2", linear_tolerance=1e-14
         )
 
 
@@ -151,15 +151,15 @@ def test_a_distributed_mixed_beam_is_solved_or_refused_never_left_at_zero(theory
     deflects by q L^4 / (8 EI) + q L^2 / (2 k G A)."""
     Young, nu, length, load, width, height = 2.0e11, 0.3, 2.0, 1.0e4, 0.1, 0.2
     mesh = dualmesh.generate_line_mesh(start=0.0, end=length, num_elements=32)
-    problem = dualmesh.Problem(mesh, method="fem", distributed=True)
+    problem = dualmesh.engine.Problem(mesh, method="fem", distributed=True)
     beam = problem.add_physics(
         "solid_mechanics",
         formulation="beam",
         theory=theory,
-        youngs_modulus=Young,
-        poissons_ratio=nu,
+        Young_modulus=Young,
+        Poisson_ratio=nu,
         cross_section={"width": width, "height": height},
-        transverse_load=load,
+        line_load=load,
     )
     beam.add_boundary_condition("fixed", boundary="left")
     problem.solve(report="none")
@@ -167,7 +167,7 @@ def test_a_distributed_mixed_beam_is_solved_or_refused_never_left_at_zero(theory
     exact = load * length**4 / (8 * Young * inertia)
     if theory == "Timoshenko":
         exact += load * length**2 / (2 * 5 / 6 * Young / (2 * (1 + nu)) * area)
-    tip = problem.sample("disp_z", [[length, 0.0, 0.0]])[0]
+    tip = problem.sample("displacement_z", [[length, 0.0, 0.0]])[0]
     assert tip == pytest.approx(exact, rel=2e-3)
 
 
@@ -197,10 +197,10 @@ def test_distributed_pressure_velocity_flow_reproduces_the_serial_answer(method,
             )
 
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 16, 16)
-    serial = dualmesh.Problem(mesh, method=method, distributed=False)
+    serial = dualmesh.engine.Problem(mesh, method=method, distributed=False)
     define(serial)
     serial.solve()
-    distributed = dualmesh.Problem(mesh, method=method, distributed=True)
+    distributed = dualmesh.engine.Problem(mesh, method=method, distributed=True)
     define(distributed)
     distributed.solve()
     for variable in ("velocity_x", "velocity_y", "pressure"):
@@ -228,10 +228,10 @@ def _Taylor_hood_cavity(problem):
 
 _Taylor_hood_solvers = [
     {},
-    {"petsc_options": "-ksp_type preonly -pc_type lu -pc_factor_mat_solver_type mumps"},
-    {"petsc_options": "-dualmesh_schur lsc"},
+    {"PETSc_options": "-ksp_type preonly -pc_type lu -pc_factor_mat_solver_type mumps"},
+    {"PETSc_options": "-dualmesh_schur lsc"},
     {
-        "petsc_options": "-ksp_type fgmres -ksp_rtol 1e-12 -pc_type fieldsplit "
+        "PETSc_options": "-ksp_type fgmres -ksp_rtol 1e-12 -pc_type fieldsplit "
         "-pc_fieldsplit_0_fields 0,1 -pc_fieldsplit_1_fields 2 -pc_fieldsplit_type schur "
         "-pc_fieldsplit_schur_fact_type full -pc_fieldsplit_schur_precondition selfp "
         "-fieldsplit_0_ksp_type preonly -fieldsplit_0_pc_type lu "
@@ -247,10 +247,10 @@ def test_distributed_Taylor_hood_reproduces_the_serial_answer(options):
     the globally nearest corner node, and the solution agrees with the serial
     one on any number of ranks."""
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 8, 8, element_type="Quad9")
-    serial = dualmesh.Problem(mesh, method="fem", distributed=False)
+    serial = dualmesh.engine.Problem(mesh, method="fem", distributed=False)
     _Taylor_hood_cavity(serial)
     serial.solve()
-    distributed = dualmesh.Problem(mesh, method="fem", distributed=True)
+    distributed = dualmesh.engine.Problem(mesh, method="fem", distributed=True)
     _Taylor_hood_cavity(distributed)
     distributed.solve(**options)
     for variable in ("velocity_x", "velocity_y", "pressure"):
@@ -269,15 +269,15 @@ def test_distributed_periodic_boundaries_reproduce_the_serial_answer(method, gat
         problem.add_variable("u")
         problem.add_kernel("diffusion", variable="u")
         problem.add_kernel("reaction", variable="u")
-        problem.add_kernel("body_force", variable="u", value="1 + cos(2*pi*x + 0.3)*sin(2*pi*y)")
+        problem.add_kernel("body_force", variable="u", source="1 + cos(2*pi*x + 0.3)*sin(2*pi*y)")
         problem.add_boundary_condition("periodic", primary="left", secondary="right")
         problem.add_boundary_condition("periodic", primary="bottom", secondary="top")
 
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 12, 10)
-    serial = dualmesh.Problem(mesh, method=method, distributed=False)
+    serial = dualmesh.engine.Problem(mesh, method=method, distributed=False)
     define(serial)
     serial.solve(report="none")
-    distributed = dualmesh.Problem(
+    distributed = dualmesh.engine.Problem(
         mesh, method=method, distributed=True, gather_scatter=gather_scatter
     )
     define(distributed)
@@ -292,21 +292,15 @@ def test_distributed_postprocessors_equal_the_serial_ones(method):
 
     def build(distributed):
         mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 12, 12)
-        problem = dualmesh.Problem(mesh, method=method, distributed=distributed)
+        problem = dualmesh.engine.Problem(mesh, method=method, distributed=distributed)
         conduction_problem(problem)
-        problem.add_postprocessor("integral", "integral", variable="temperature")
-        problem.add_postprocessor("average", "average", variable="temperature")
-        problem.add_postprocessor(
-            "point_value", "inside", variable="temperature", point=[0.31, 0.67]
-        )
-        problem.add_postprocessor(
-            "point_value", "on_a_node", variable="temperature", point=[0.5, 0.5]
-        )
-        problem.add_postprocessor("maximum", "hottest", variable="temperature")
-        problem.add_postprocessor("minimum", "coldest", variable="temperature")
-        problem.add_postprocessor(
-            "boundary_flux", "heat_out", variable="temperature", boundary="left"
-        )
+        problem.add_postprocessor("integral", integral="temperature")
+        problem.add_postprocessor("average", average="temperature")
+        problem.add_postprocessor("inside", value="temperature", point=[0.31, 0.67])
+        problem.add_postprocessor("on_a_node", value="temperature", point=[0.5, 0.5])
+        problem.add_postprocessor("hottest", maximum="temperature")
+        problem.add_postprocessor("coldest", minimum="temperature")
+        problem.add_postprocessor("heat_out", flow="temperature", boundary="left")
         problem.solve(report="none")
         return {k: v[-1] for k, v in problem.postprocessor_values().items()}
 
@@ -319,7 +313,7 @@ def _creep_block(distributed):
     """A block pulled at a constant stress that creeps at A sigma^n exp(-Q/T): its creep strain lives in the history of the material."""
     A, n, Q, T, stress = 1e-30, 3.0, 2000.0, 700.0, 50e6
     mesh = dualmesh.generate_box_mesh(0, 1e-3, 0, 1e-3, 0, 2e-3, 2, 2, 4)
-    p = dualmesh.Problem(mesh, distributed=distributed)
+    p = dualmesh.engine.Problem(mesh, distributed=distributed)
     for v in ("temperature", "ux", "uy", "uz"):
         p.add_variable(v)
     p.add_kernel("diffusion", variable="temperature")
@@ -331,21 +325,20 @@ def _creep_block(distributed):
     )
     p.add_property(
         "small_strain_stress",
-        displacements=["ux", "uy", "uz"],
+        displacement=["ux", "uy", "uz"],
         formulation="three_dimensional",
-        youngs_modulus=1e11,
-        poissons_ratio=0.3,
-        creep_model="parsed",
-        creep_rate="A * von_mises_stress^n * exp(-Q / temperature)",
-        creep_constants={"A": A, "n": n, "Q": Q},
+        Young_modulus=1e11,
+        Poisson_ratio=0.3,
+        creep_rate="A * von_Mises_stress^n * exp(-Q / temperature)",
+        constants={"A": A, "n": n, "Q": Q},
         temperature="temperature",
     )
     for v in ("ux", "uy", "uz"):
-        p.add_kernel("stress_divergence", variable=v, displacements=["ux", "uy", "uz"])
+        p.add_kernel("stress_divergence", variable=v, displacement=["ux", "uy", "uz"])
     for v, side in (("ux", "left"), ("uy", "bottom"), ("uz", "back")):
         p.add_boundary_condition("Dirichlet", side, variable=v, value=0.0)
-    p.add_boundary_condition("traction", "front", variable="uz", traction=stress)
-    p.add_postprocessor("maximum", "stretch", variable="uz")
+    p.add_boundary_condition("traction", "front", variable="uz", value=stress)
+    p.add_postprocessor("stretch", maximum="uz")
     p.solve(report="none")
     return p
 
@@ -367,22 +360,22 @@ def test_a_restarted_creep_run_ends_where_an_uninterrupted_one_ends(distributed)
         return numpy.asarray(problem.values("uz"))
 
     whole = _creep_block(distributed)
-    whole.solve_transient(end_time=1e6, time_step=1e5, time_stepper="fixed", report="none")
+    whole.solve_transient(end_time=1e6, time_step=1e5, step_control={"by": "fixed"}, report="none")
     stopped = _creep_block(distributed)
     stopped.solve_transient(
         end_time=5e5,
         time_step=1e5,
-        time_stepper="fixed",
+        step_control={"by": "fixed"},
         report="none",
-        output=dualmesh.Output(directory=str(directory), file_base="creep", checkpoint_interval=2),
+        output=dualmesh.Output(file=str(directory / "creep"), checkpoint_interval=2),
     )
     restarted = _creep_block(distributed)
     result = restarted.solve_transient(
         end_time=1e6,
         time_step=1e5,
-        time_stepper="fixed",
+        step_control={"by": "fixed"},
         report="none",
-        restart=str(directory / "creep.chk"),
+        restart_file=str(directory / "creep.chk"),
     )
     assert result.time_steps == 5
     assert values(restarted) == pytest.approx(values(whole), rel=1e-10, abs=1e-18)
@@ -400,7 +393,7 @@ def test_a_restarted_creep_run_ends_where_an_uninterrupted_one_ends(distributed)
 def test_the_postprocessor_history_is_written_with_each_checkpoint(distributed):
     """A run of three steps with a checkpoint every two writes its last checkpoint at step 3, so
     the restart from it counts its own steps from there: it writes a checkpoint after its second
-    step (step 5) and stops at max_steps after its third.  The history of the post-processors
+    step (step 5) and stops at maximum_steps after its third.  The history of the post-processors
     beside the checkpoint ends at the time of the checkpoint."""
     import json
     import pathlib
@@ -409,12 +402,14 @@ def test_the_postprocessor_history_is_written_with_each_checkpoint(distributed):
     owner = "all" if distributed else str(dualmesh.parallel.rank())
     directory = pathlib.Path(f"dualmesh_checkpoint_history_test_{owner}")
     directory.mkdir(exist_ok=True)
-    output = dualmesh.Output(directory=str(directory), file_base="creep", checkpoint_interval=2)
-    steps = dict(time_step=1e5, time_stepper="fixed", report="none", output=output)
+    output = dualmesh.Output(file=str(directory / "creep"), checkpoint_interval=2)
+    steps = dict(time_step=1e5, step_control={"by": "fixed"}, report="none", output=output)
     _creep_block(distributed).solve_transient(end_time=3e5, **steps)
     checkpoint = str(directory / "creep.chk")
     restarted = _creep_block(distributed)
-    result = restarted.solve_transient(end_time=1e6, restart=checkpoint, max_steps=3, **steps)
+    result = restarted.solve_transient(
+        end_time=1e6, restart_file=checkpoint, maximum_steps=3, **steps
+    )
     assert result.time_steps == 3
     time, _, step = dualmesh._core.checkpoint_time(checkpoint, distributed)
     assert step == 5
@@ -428,7 +423,7 @@ def test_the_postprocessor_history_is_written_with_each_checkpoint(distributed):
 
 def _cooling_plate(mesh, distributed):
     """A plate whose sides are held at zero, cooling from a sine bump: its checkpoint holds the temperature alone."""
-    problem = dualmesh.Problem(mesh, distributed=distributed)
+    problem = dualmesh.engine.Problem(mesh, distributed=distributed)
     problem.add_variable(
         "temperature",
         initial_condition=lambda x, y, z, t: numpy.sin(numpy.pi * x) * numpy.sin(numpy.pi * y),
@@ -470,19 +465,19 @@ def test_a_restart_on_another_mesh_with_the_same_counts_is_refused(change, part,
     owner = "all" if distributed else str(dualmesh.parallel.rank())
     directory = pathlib.Path(f"dualmesh_fingerprint_test_{owner}")
     directory.mkdir(exist_ok=True)
-    steps = {"time_step": 0.005, "time_stepper": "fixed", "report": "none"}
+    steps = {"time_step": 0.005, "step_control": {"by": "fixed"}, "report": "none"}
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 6, 6)
-    output = dualmesh.Output(directory=str(directory), file_base="plate", checkpoint_interval=1)
+    output = dualmesh.Output(file=str(directory / "plate"), checkpoint_interval=1)
     _cooling_plate(mesh, distributed).solve_transient(end_time=0.01, output=output, **steps)
     checkpoint = str(directory / "plate.chk")
     # The same mesh restarts.
     result = _cooling_plate(mesh, distributed).solve_transient(
-        end_time=0.02, restart=checkpoint, **steps
+        end_time=0.02, restart_file=checkpoint, **steps
     )
     assert result.time_steps == 2
     other = _cooling_plate(_same_counts(mesh, change), distributed)
     with pytest.raises(dualmesh.InputError, match=f"another mesh: the {part} of the mesh"):
-        other.solve_transient(end_time=0.02, restart=checkpoint, **steps)
+        other.solve_transient(end_time=0.02, restart_file=checkpoint, **steps)
     if not distributed or other.rank == 0:
         shutil.rmtree(directory, ignore_errors=True)
 
@@ -497,9 +492,9 @@ def test_a_distributed_gap_condition_reproduces_the_serial_answer(method):
         problem = conduction_problem(mesh, method, distributed=distributed)
         problem.add_boundary_condition(
             "gap_heat_transfer",
-            "primary",
             variable="temperature",
-            secondary_boundary=["secondary"],
+            primary=["primary"],
+            secondary=["secondary"],
             gap_conductance=conductance,
         )
         problem.solve(report="none")
@@ -520,10 +515,10 @@ def test_distributed_error_norms_are_those_of_the_whole_domain():
 
     def norms(distributed):
         mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, num_elements=[16, 16])
-        problem = dualmesh.Problem(mesh, method="fem", distributed=distributed)
+        problem = dualmesh.engine.Problem(mesh, method="fem", distributed=distributed)
         problem.add_variable("u")
         problem.add_kernel("diffusion", variable="u")
-        problem.add_kernel("body_force", variable="u", value="2*pi^2*" + exact)
+        problem.add_kernel("body_force", variable="u", source="2*pi^2*" + exact)
         problem.add_boundary_condition(
             "Dirichlet", ["left", "right", "bottom", "top"], variable="u", value=0.0
         )
@@ -540,16 +535,18 @@ def test_a_distributed_error_controlled_transient_reproduces_the_serial_answer()
 
     def run(distributed):
         mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, num_elements=[8, 8])
-        problem = dualmesh.Problem(mesh, method="fem", distributed=distributed)
+        problem = dualmesh.engine.Problem(mesh, method="fem", distributed=distributed)
         heat = problem.add_physics(
             "heat_conduction",
             thermal_conductivity=1.0,
             density=1.0,
-            specific_heat=1.0,
-            heat_source=1.0,
+            specific_heat_capacity=1.0,
+            volumetric_heat_source=1.0,
         )
         heat.add_boundary_condition("temperature = 0", boundary=["left", "right"])
-        problem.solve_transient(end_time=0.1, time_step=0.01, time_stepper="error", report="none")
+        problem.solve_transient(
+            end_time=0.1, time_step=0.01, step_control={"by": "error"}, report="none"
+        )
         return problem.sample("temperature", [[0.5, 0.5]])[0]
 
     assert run(True) == pytest.approx(run(False), rel=1e-9)
@@ -561,10 +558,10 @@ def test_a_distributed_solve_with_the_line_search_reproduces_the_serial_answer()
 
     def solve(distributed):
         mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, num_elements=[8, 8])
-        problem = dualmesh.Problem(mesh, method="fem", distributed=distributed)
+        problem = dualmesh.engine.Problem(mesh, method="fem", distributed=distributed)
         problem.add_variable("u")
         problem.add_kernel("diffusion", variable="u", diffusivity="1 + 10*u^2")
-        problem.add_kernel("body_force", variable="u", value=50.0)
+        problem.add_kernel("body_force", variable="u", source=50.0)
         problem.add_boundary_condition(
             "Dirichlet", ["left", "right", "bottom", "top"], variable="u", value=0.0
         )
@@ -599,12 +596,12 @@ def test_distributed_Schur_splits_reproduce_the_serial_answer(approximation, ele
     coupling blocks of all parts together."""
     n = 16 if element_type == "Quad4" else 8
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, n, n, element_type=element_type)
-    serial = dualmesh.Problem(mesh, method="fem", distributed=False)
+    serial = dualmesh.engine.Problem(mesh, method="fem", distributed=False)
     define(serial)
-    serial.solve(petsc_options="-ksp_type preonly -pc_type lu")
-    distributed = dualmesh.Problem(mesh, method="fem", distributed=True)
+    serial.solve(PETSc_options="-ksp_type preonly -pc_type lu")
+    distributed = dualmesh.engine.Problem(mesh, method="fem", distributed=True)
     define(distributed)
-    distributed.solve(petsc_options=f"-dualmesh_schur {approximation}")
+    distributed.solve(PETSc_options=f"-dualmesh_schur {approximation}")
     for variable in ("velocity_x", "velocity_y", "pressure"):
         got = numpy.asarray(distributed.gathered_values(variable))
         assert got == pytest.approx(serial.values(variable), abs=1e-8)
@@ -617,17 +614,19 @@ def test_distributed_Schur_splits_reproduce_the_serial_answer(approximation, ele
         "-dualmesh_schur": approximation,
         "-fieldsplit_0_pc_type": "lu",
         "-fieldsplit_0_pc_factor_mat_solver_type": "mumps",
-        "-fieldsplit_1_laplacian_pc_type": "lu",
-        "-fieldsplit_1_laplacian_pc_factor_mat_solver_type": "mumps",
         "-fieldsplit_1_pc_type": "lu",
         "-fieldsplit_1_pc_factor_mat_solver_type": "mumps",
     }
-    split = dualmesh.Problem(mesh, method="fem", distributed=True)
+    # pcd and lsc solve a pressure Laplacian inside the Schur complement, and pressure_mass none.
+    if approximation in ("pcd", "lsc"):
+        exact["-fieldsplit_1_laplacian_pc_type"] = "lu"
+        exact["-fieldsplit_1_laplacian_pc_factor_mat_solver_type"] = "mumps"
+    split = dualmesh.engine.Problem(mesh, method="fem", distributed=True)
     define(split)
-    result = split.solve(petsc_options=exact)
-    one = dualmesh.Problem(mesh, method="fem", distributed=False)
+    result = split.solve(PETSc_options=exact)
+    one = dualmesh.engine.Problem(mesh, method="fem", distributed=False)
     define(one)
-    expected = one.solve(petsc_options=exact)
+    expected = one.solve(PETSc_options=exact)
     per_step = result.linear_iterations / result.total_iterations
     assert per_step <= expected.linear_iterations / expected.total_iterations + 2
 
@@ -644,20 +643,22 @@ def test_distributed_Schur_splits_reproduce_the_serial_answer(approximation, ele
 )
 def test_a_wrong_option_of_dualmesh_names_the_right_values(distributed, options, message):
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 4, 4)
-    problem = dualmesh.Problem(mesh, distributed=distributed)
+    problem = dualmesh.engine.Problem(mesh, distributed=distributed)
     conduction_problem(problem)
     with pytest.raises(ValueError, match=message):
-        problem.solve(petsc_options=options)
+        problem.solve(PETSc_options=options)
 
 
 def _thermoelastic_plate(problem):
-    heat = problem.add_physics("heat_conduction", thermal_conductivity=20.0, heat_source=1.0e6)
+    heat = problem.add_physics(
+        "heat_conduction", thermal_conductivity=20.0, volumetric_heat_source=1.0e6
+    )
     heat.add_boundary_condition("temperature = 300", boundary="left")
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="plane_stress",
-        youngs_modulus=2.0e11,
-        poissons_ratio=1 / 3,
+        Young_modulus=2.0e11,
+        Poisson_ratio=1 / 3,
         thickness=0.01,
     )
     solid.add_boundary_condition("fixed", boundary="left")
@@ -674,20 +675,20 @@ def _cantilever(problem):
     solid = problem.add_physics(
         "solid_mechanics",
         formulation="plane_stress",
-        youngs_modulus=2.0e11,
-        poissons_ratio=1 / 3,
+        Young_modulus=2.0e11,
+        Poisson_ratio=1 / 3,
         thickness=0.01,
     )
     solid.add_boundary_condition("fixed", boundary="left")
     solid.add_boundary_condition("traction = [0, -1e6]", boundary="right")
 
 
-_solid = ("disp_x", "disp_y")
-_thermoelastic = ("temperature", "disp_x", "disp_y")
+_solid = ("displacement_x", "displacement_y")
+_thermoelastic = ("temperature", "displacement_x", "displacement_y")
 
 
 @pytest.mark.parametrize(
-    "define, variables, petsc_options",
+    "define, variables, PETSc_options",
     [
         (_cantilever, _solid, "-ksp_type gmres -ksp_pc_side right -pc_type gamg"),
         (_cantilever, _solid, None),
@@ -696,19 +697,19 @@ _thermoelastic = ("temperature", "disp_x", "disp_y")
     ],
 )
 def test_distributed_solid_preconditioners_reproduce_the_serial_answer(
-    define, variables, petsc_options
+    define, variables, PETSc_options
 ):
     """The rigid body modes of the solid reach PETSc's smoothed aggregation on the owned rows of
     every process, and the split by physics solves the temperature, then the displacements.  A
     larger system takes the first for a solid and the second for a solid coupled to heat, and
     this one, small enough to factorise, the direct solver."""
     mesh = dualmesh.generate_rectangle_mesh(x=[0.0, 0.1], y=[0.0, 0.02], num_elements=[40, 8])
-    serial = dualmesh.Problem(mesh, distributed=False)
+    serial = dualmesh.engine.Problem(mesh, distributed=False)
     define(serial)
-    serial.solve(petsc_options="-ksp_type preonly -pc_type lu", report="none")
-    distributed = dualmesh.Problem(mesh, distributed=True)
+    serial.solve(PETSc_options="-ksp_type preonly -pc_type lu", report="none")
+    distributed = dualmesh.engine.Problem(mesh, distributed=True)
     define(distributed)
-    distributed.solve(report="none", petsc_options=petsc_options)
+    distributed.solve(report="none", PETSc_options=PETSc_options)
     for variable in variables:
         expected = serial.values(variable)
         got = numpy.asarray(distributed.gathered_values(variable))
@@ -719,8 +720,8 @@ def test_the_adaptive_loop_of_the_input_runs_on_every_process():
     """Every process holds the same hierarchy of the whole mesh and adapts it from the indicators
     of the whole mesh, so a distributed run refines at the corner where the boundary temperature
     jumps, as a serial run does, and keeps the temperature between the two boundary values."""
-    plate = dualmesh.problem(
-        mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": "triangle"}}
+    plate = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8], "cell_type": "triangle"}}}
     )
     plate.physics("heat_conduction")
     plate.properties(thermal_conductivity="45 W/(m*K)")
@@ -776,7 +777,9 @@ def test_a_distributed_mesh_with_hanging_nodes_passes_the_patch_test(
     the equation of a hanging node goes to its primaries before the processes add their parts:
     the owner of a primary need not hold the constraint."""
     mesh = refined_toward_the_corner(dimension)
-    problem = dualmesh.Problem(mesh, method=method, distributed=True, partitioner=partitioner)
+    problem = dualmesh.engine.Problem(
+        mesh, method=method, distributed=True, partitioner=partitioner
+    )
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u")
     problem.add_boundary_condition(
@@ -802,7 +805,7 @@ def test_the_projection_across_hanging_nodes_gives_the_serial_answer(method, par
     mesh = refined_toward_the_corner(2)
 
     def solve(distributed):
-        problem = dualmesh.Problem(
+        problem = dualmesh.engine.Problem(
             mesh,
             method=method,
             distributed=distributed,
@@ -849,10 +852,10 @@ def test_the_reactions_next_to_hanging_nodes_match_the_serial_ones(dimension, pa
             value=lambda x, y, z, t: 1.0 + 2.0 * x - 3.0 * y + z + x * y,
         )
 
-    serial = dualmesh.Problem(mesh, method="fem", distributed=False)
+    serial = dualmesh.engine.Problem(mesh, method="fem", distributed=False)
     define(serial)
     serial.solve(report="none")
-    problem = dualmesh.Problem(mesh, method="fem", distributed=True, partitioner=partitioner)
+    problem = dualmesh.engine.Problem(mesh, method="fem", distributed=True, partitioner=partitioner)
     define(problem)
     problem.solve(report="none")
     for side in mesh.sideset_names():
@@ -886,18 +889,20 @@ def test_a_distributed_dynamic_run_is_exact_for_a_field_linear_in_space_and_quad
         mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 6, 6, element_type="Quad4")
     else:
         mesh = refined_toward_the_corner(int(mesh_kind[-1]))
-    problem = dualmesh.Problem(mesh, method=method, distributed=True, partitioner="simple")
+    problem = dualmesh.engine.Problem(mesh, method=method, distributed=True, partitioner="simple")
     problem.add_variable("u", initial_condition=lambda x, y, z, t: exact(x, y, z, 0.0))
     problem.add_kernel("diffusion", variable="u")
     problem.add_kernel("second_time_derivative", variable="u")
     if accelerating:
-        problem.add_kernel("body_force", variable="u", value=2.0 * c)
+        problem.add_kernel("body_force", variable="u", source=2.0 * c)
     problem.add_boundary_condition("Dirichlet", mesh.sideset_names(), variable="u", value=exact)
     points = numpy.asarray(mesh.points())
     if not accelerating:
         problem.set_gathered_velocities({"u": numpy.ones(len(points))})
     end = 0.3
-    problem.solve_transient(end_time=end, time_step=0.1, time_stepper="fixed", report="none")
+    problem.solve_transient(
+        end_time=end, time_step=0.1, step_control={"by": "fixed"}, report="none"
+    )
     x, y, z = points[:, 0], points[:, 1], points[:, 2]
     assert numpy.asarray(problem.gathered_values("u")) == pytest.approx(
         exact(x, y, z, end), abs=1e-10

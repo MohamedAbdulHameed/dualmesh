@@ -40,7 +40,7 @@ system_fields = {"u": "1 + sin(x)*cos(y)", "v": "x**2 + x*y + 0.5"}
 
 
 def system_study(fields=system_fields, dimension=2, coordinates="cartesian", **parameters):
-    study = mms.ManufacturedSolution(fields, dimension=dimension, coordinates=coordinates)
+    study = mms.ManufacturedSolution(fields, dimension=dimension, coordinate_system=coordinates)
     options = dict(variables=["u", "v"], k=2.0, equations=system_equations)
     options.update(parameters)
     study.add_physics("general_form_PDE", **options)
@@ -119,7 +119,7 @@ def test_a_transient_system_converges_in_space_and_time(method):
             "end_time": 0.25,
             "time_step": lambda h: h / 4,
             "time_scheme": "Crank-Nicolson",
-            "time_stepper": "fixed",
+            "step_control": {"by": "fixed"},
         },
     )
     check(result, "u", method, "Quad4", norms=("l2",))
@@ -131,7 +131,7 @@ def test_a_transient_system_converges_in_space_and_time(method):
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("method", methods)
 def test_the_Jacobian_of_a_nonlinear_system_agrees_with_finite_differences(method):
-    problem = dualmesh.Problem(unit_square(4), method=method)
+    problem = dualmesh.engine.Problem(unit_square(4), method=method)
     problem.add_physics(
         "general_form_PDE",
         variables=["u", "v"],
@@ -156,7 +156,7 @@ def test_the_Jacobian_of_a_nonlinear_system_agrees_with_finite_differences(metho
 # Inputs
 # ---------------------------------------------------------------------------
 def add_system(**parameters):
-    problem = dualmesh.Problem(unit_square(3))
+    problem = dualmesh.engine.Problem(unit_square(3))
     options = dict(variables=["u"], equations="-laplacian(u) = 1")
     options.update(parameters)
     problem.add_physics("general_form_PDE", **options)
@@ -223,7 +223,7 @@ def nonlinear_condition_problem(method, n):
         "Robin",
         "right",
         variable="u",
-        flux=f"({normal_flux['u']}) + ({exact})^2",
+        inflow=f"({normal_flux['u']}) + ({exact})^2",
         transfer_coefficient="u",
         ambient_value=0.0,
     )
@@ -231,7 +231,7 @@ def nonlinear_condition_problem(method, n):
         "Neumann",
         "right",
         variable="v",
-        flux=f"({normal_flux['v']}) - ({exact}) + u",
+        inflow=f"({normal_flux['v']}) - ({exact}) + u",
     )
     return study, problem
 
@@ -259,7 +259,7 @@ def test_the_Jacobian_of_conditions_that_depend_on_the_fields(method):
 
 @pytest.mark.parametrize("method", methods)
 def test_a_time_coefficient_that_depends_on_the_field_has_an_exact_Jacobian(method):
-    problem = dualmesh.Problem(unit_square(4), method=method)
+    problem = dualmesh.engine.Problem(unit_square(4), method=method)
     PDE = problem.add_physics(
         "general_form_PDE", variables="u", equations="(1 + u^2)*du/dt = laplacian(u) + 1"
     )
@@ -275,7 +275,7 @@ def test_normal_flux_is_told_by_the_kind_of_its_value():
     # A solid and its temperature: a vector value is the traction of U, a
     # scalar value the heat flux of T.
     def solve():
-        problem = dualmesh.Problem(unit_square(4), method="fem")
+        problem = dualmesh.engine.Problem(unit_square(4), method="fem")
         PDE = problem.add_physics(
             "general_form_PDE",
             variables=[{"U": "vector"}, "T"],
@@ -293,7 +293,7 @@ def test_normal_flux_is_told_by_the_kind_of_its_value():
     assert problem.sample("U_x", [[1.0, 0.5]])[0] > 0.0
     assert problem.sample("U_y", [[1.0, 0.5]])[0] < 0.0
 
-    two = dualmesh.Problem(unit_square(3), method="fem")
+    two = dualmesh.engine.Problem(unit_square(3), method="fem")
     PDE = two.add_physics(
         "general_form_PDE",
         variables=["u", "v"],

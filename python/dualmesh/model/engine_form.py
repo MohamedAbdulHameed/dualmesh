@@ -7,8 +7,9 @@ that graph beside the text (`dualmesh.model.syntax.formula_text`), so a formula 
 graph is then written in the syntax of the engine's expression parser:
 
 - every number, with every quantity in square brackets, and every constant with a value, in SI;
-- every field by the engine's name of its variable, so `displacement_x` becomes `disp_x`, and
-  the derivative of a field along a direction as `grad_x(...)`, `grad_y(...)` or `grad_z(...)`;
+- every field by the engine's name of its variable, such as `displacement_r` for the radial
+  component of the displacement, and the derivative of a field along a direction as
+  `grad_x(...)`, `grad_y(...)` or `grad_z(...)`;
 - a state of a model by its name, the name of the property that holds it;
 - a constant without a value, such as a property or `eigenvalue`, by its name;
 - `time` as `t`;
@@ -17,7 +18,8 @@ graph is then written in the syntax of the engine's expression parser:
 - `conditional` as `if(...)`, the comparisons with their operators, and every other function by
   its name in the engine.
 
-The engine differentiates the expression it reads, so the graph need not hold derivatives.
+The engine differentiates the expression it reads, so the graph need not hold derivatives. The
+printer returns an `engine_text`, which the physics level takes as written and reads no more.
 
 The engine's names of the variables come from `variables`, which maps each field of the input
 to the names of its variables, one per component, as `dualmesh.input.build` makes it from the
@@ -39,7 +41,7 @@ from dualmesh.model.syntax import parse
 # The engine's names of the components of the vector fields of the input, in Cartesian
 # coordinates, for a formula written before the physics name their variables.
 engine_component_names = {
-    "displacement": ("disp_x", "disp_y", "disp_z"),
+    "displacement": ("displacement_x", "displacement_y", "displacement_z"),
     "velocity": ("velocity_x", "velocity_y", "velocity_z"),
 }
 engine_position_names = ("x", "y", "z")
@@ -50,6 +52,13 @@ functions = {kind: name for name, kind in graph.engine_kinds.items()}
 functions["conditional"] = "if"
 
 
+class engine_text(str):
+    """A text in the engine's expression language, as this module writes it. The physics level
+    passes such a text on as it is, since its formula was read and checked before."""
+
+    __slots__ = ()
+
+
 def engine_formula(
     text: str,
     unit: str,
@@ -57,12 +66,13 @@ def engine_formula(
     coordinate_system: str = "cartesian",
     variables: dict | None = None,
     symbols=None,
-) -> str:
+    taker: str = "the property",
+) -> engine_text:
     """The engine's expression of a formula, whose dimension must be that of `unit`.
 
-    `path` is the key of the formula in the input, which every message names. `symbols` maps
-    the names outside the vocabulary that the formula may read to their expressions, such as the
-    unknown of a model.
+    `path` is the key of the formula in the input, which every message names, and `taker` what
+    the message says takes the unit. `symbols` maps the names outside the vocabulary that the
+    formula may read to their expressions, such as the unknown of a model.
     """
     try:
         node = formula_node(text, symbols, coordinate_system)
@@ -71,12 +81,14 @@ def engine_formula(
     _, expected = units.parse_unit(unit)
     if node.rank != 0:
         raise InputError(f"{path}: the formula '{text}' is not a scalar.")
-    if node.dimension != expected and not (node.kind == "number" and node.value == 0.0):
+    if not units.agrees(node.dimension, expected) and not (
+        node.kind == "number" and node.value == 0.0
+    ):
         given = units.SI_unit_text(node.dimension)
         raise dimension_error(
-            f"{path}: the formula '{text}' has the unit {given}, and the property takes {unit}."
+            f"{path}: the formula '{text}' has the unit {given}, and {taker} takes {unit}."
         )
-    return _write(node, text, path, variables)
+    return engine_text(_write(node, text, path, variables))
 
 
 def formula_node(text: str, symbols, coordinate_system: str):
@@ -103,9 +115,9 @@ def formula_node(text: str, symbols, coordinate_system: str):
         raise type(error)(f"formula '{text}': {error}") from None
 
 
-def write_expression(node, path: str, variables: dict | None = None) -> str:
+def write_expression(node, path: str, variables: dict | None = None) -> engine_text:
     """The engine's expression of a scalar node of the model language, such as a derivative."""
-    return _write(node, node, path, variables)
+    return engine_text(_write(node, node, path, variables))
 
 
 def _variable(name: str, component: tuple, variables: dict | None) -> str | None:
@@ -247,10 +259,11 @@ def add_boundary_condition(
     """Adds the condition of one variable on a boundary: its value, or with flux the outward
     normal flux F . n of its law. Both the models of the input and general_form_PDE take it."""
     if flux:
-        # Neumann takes the flux entering the body, -F . n.
+        # Neumann takes the inflow, the flux entering the body, -F . n.
         problem.add_boundary_condition(
-            "Neumann", boundary, variable=variable, flux=f"-({value})", **parameters
+            "Neumann", boundary, variable=variable, inflow=f"-({value})", **parameters
         )
+
     else:
         problem.add_boundary_condition(
             "Dirichlet", boundary, variable=variable, value=value, **parameters

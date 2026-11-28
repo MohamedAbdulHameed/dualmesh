@@ -55,7 +55,7 @@ public:
         "dominates. On linear elements r of the exact solution equals k Laplacian(T), so the "
         "stabilization adds an error of the order of tau k |Laplacian(T)|, which is small where "
         "convection dominates and zero for a harmonic temperature.");
-    p.addRequired("velocities",
+    p.addRequired("velocity",
                   ParameterKind::StringList,
                   "Names of the velocity variables, one per mesh dimension, in coordinate order.");
     return p;
@@ -65,7 +65,7 @@ public:
   {
     Kernel::initialSetup(problem);
     _v.clear();
-    for (const auto & n : _params.getStringList("velocities"))
+    for (const auto & n : _params.getStringList("velocity"))
       _v.push_back(problem.variableIndex(n));
     _r.setup(problem, variableName(), name());
     // The conductivity and the heat capacity: the diffusion and the advection kernels of the
@@ -146,7 +146,7 @@ public:
     InputParameters p = InterfaceBC::validParams();
     p.setClassDescription(
         "Heat transfer across a gap between two separate bodies, from the primary side set "
-        "'boundary' to the closest points of 'secondary_boundary'. The heat flux entering the "
+        "'primary' to the closest points of 'secondary'. The heat flux entering the "
         "primary body, per unit primary area, is q_g = h_g (T_s - T_p) + sigma_SB (T_s^4 - "
         "T_p^4) / (1/e_p + 1/e_s - 1), and the secondary body loses the same heat. Here T_p and "
         "T_s are the temperatures of the primary and secondary surfaces, h_g the gap "

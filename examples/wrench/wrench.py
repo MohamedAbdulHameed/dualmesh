@@ -41,24 +41,22 @@ def beam_stress() -> float:
 
 
 def wrench():
-    tool = dualmesh.problem(
-        mesh={"file": str(Path(__file__).with_name("wrench.msh")), "length_unit": "m"}
+    tool = dualmesh.Problem(
+        {"mesh": {"file": str(Path(__file__).with_name("wrench.msh")), "length_unit": "m"}}
     )
     tool.physics("solid_mechanics")
     tool.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
     # The nut holds the jaws, and the hand pulls the grip with 150 N over its 6e-4 m^2.
     tool.boundary_conditions("jaws", displacement=["0 m", "0 m", "0 m"])
     tool.boundary_conditions("grip", traction=["0 Pa", "-250 kPa", "0 Pa"])
-    tool.postprocessor("reaction", boundary_flux="traction_y", boundary="jaws")
-    tool.postprocessor("edge", point_value="von_Mises_stress", point=["60 mm", "6 mm", "0 mm"])
-    tool.postprocessor(
+    tool.postprocessors("reaction", flow="traction_y", boundary="jaws")
+    tool.postprocessors("edge", value="von_Mises_stress", point=["60 mm", "6 mm", "0 mm"])
+    tool.postprocessors(
         "section",
-        line="stress_xx",
-        from_=["60 mm", "-6 mm", "0 mm"],
-        to=["60 mm", "6 mm", "0 mm"],
-        points=13,
+        value="stress_xx",
+        line={"from": ["60 mm", "-6 mm", "0 mm"], "to": ["60 mm", "6 mm", "0 mm"], "count": 13},
     )
-    tool.postprocessor("deflection", minimum="displacement_y")
+    tool.postprocessors("deflection", minimum="displacement_y")
     tool.output(file="wrench", fields=["displacement"])
     return tool
 

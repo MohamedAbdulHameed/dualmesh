@@ -3,7 +3,7 @@
 Eigenvalue studies
 ==================
 
-:meth:`~dualmesh.Problem.solve_eigenvalue` computes eigenvalues and modes of a
+:meth:`~dualmesh.engine.Problem.solve_eigenvalue` computes eigenvalues and modes of a
 problem: the modes of decay of a diffusion problem, the modes of vibration of a
 structure, or the criticality of a reactor.  This page gives the eigenvalue
 problem that the study forms and the method that solves it.
@@ -123,7 +123,7 @@ The result
 
 The study computes twice as many eigenvalues as asked, and at least five more,
 so it finds a repeated eigenvalue with its multiplicity.  It returns the
-``num_modes`` eigenvalues closest to ``near`` in an
+``count`` eigenvalues closest to ``near`` in an
 :class:`~dualmesh.modes.EigenmodesResult`, with each mode scaled so that its
 entry of largest magnitude is 1, and the relative residual
 :math:`\lVert \mathbf{J}(\Lambda) \hat{\mathbf{u}} \rVert` of each pair over the

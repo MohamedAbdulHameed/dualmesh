@@ -38,11 +38,38 @@ projection_level = 64
 default_out = here.parents[2] / "docs" / "_static" / "figures" / "fluids"
 
 
+def steady(n, method):
+    """The steady flow of the input on n x n Quad4 cells, by Newton's method, and its velocities
+    at the points of the reference: u along x = 0.5 and v along y = 0.5."""
+    import dualmesh
+
+    flow = dualmesh.Problem()
+    flow.mesh(rectangle={"size": ["1 m", "1 m"], "cells": [n, n]})
+    flow.method(method.upper())
+    flow.physics("fluid_dynamics", formulation="equal_order")
+    flow.properties(density=re, dynamic_viscosity=1.0)
+    flow.boundary_conditions("top", velocity=["1 m/s", "0 m/s"])
+    # The walls come last, so that the two top corners belong to the walls and the lid does not leak.
+    for wall in ("left", "right", "bottom"):
+        flow.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+    for index, y in enumerate(reference.Y):
+        flow.postprocessors(f"u_{index}", value="velocity_x", point=[0.5, y])
+    for index, x in enumerate(reference.X):
+        flow.postprocessors(f"v_{index}", value="velocity_y", point=[x, 0.5])
+    solution = flow.solve(report="none")
+    u = [solution.postprocessor(f"u_{index}")[-1] for index in range(len(reference.Y))]
+    v = [solution.postprocessor(f"v_{index}")[-1] for index in range(len(reference.X))]
+    return numpy.asarray(u), numpy.asarray(v)
+
+
 def cavity(n, method, element_type="Quad4", formulation="equal_order", projection=False):
+    """The cavity at the object level, for the Taylor-Hood element on the Quad9 cells of a
+    generated mesh and for the projection run that continues to its steady state, which the
+    input does not express."""
     import dualmesh
 
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, n, n, element_type=element_type)
-    problem = dualmesh.Problem(mesh, method=method.upper(), distributed=False)
+    problem = dualmesh.engine.Problem(mesh, method=method.upper(), distributed=False)
     parameters = dict(
         dynamic_viscosity=1.0,
         density=re,
@@ -66,8 +93,9 @@ def profiles(problem):
     return u, v
 
 
-def steady(n, method, element_type="Quad4", formulation="equal_order"):
-    problem = cavity(n, method, element_type, formulation)
+def steady_Taylor_Hood(n):
+    """The steady flow of the Taylor-Hood element on n x n Quad9 cells."""
+    problem = cavity(n, "fem", "Quad9", "Taylor-Hood")
     problem.solve(report="none")
     return profiles(problem)
 
@@ -82,8 +110,8 @@ def projected(n, method):
             start_time=total,
             end_time=total + 10.0,
             time_step=1e-3 if total == 0.0 else 0.5 / n,
-            time_stepper="cfl",
-            courant_number=0.5,
+            step_control={"by": "Courant"},
+            Courant_number=0.5,
             report="none",
         )
         total += 10.0
@@ -121,7 +149,7 @@ def compute():
         )
     du, dv = [], []
     for n in default_levels:
-        u, v = steady(n // 2, "fem", "Quad9", "Taylor-Hood")
+        u, v = steady_Taylor_Hood(n // 2)
         du.append(numpy.abs(u - U).max())
         dv.append(numpy.abs(v - V).max())
     data["fem, Taylor-Hood"] = {

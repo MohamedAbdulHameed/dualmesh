@@ -25,10 +25,10 @@ parameters below.  Each page lists them with the parameters of its own type.
      - Parameters of the base class
    * - Kernel
      - ``variable`` (required), ``block``, ``quadrature``,
-       ``reduced_integration``
+       ``integration``
    * - Boundary condition
      - ``variable`` and ``boundary`` (required), ``block``, ``quadrature``,
-       ``reduced_integration``
+       ``integration``
    * - Nodal boundary condition
      - ``variable`` and ``boundary`` (required)
    * - Nodal load
@@ -42,13 +42,13 @@ parameters below.  Each page lists them with the parameters of its own type.
 variables creates the object once for each of them, with the same values of
 the other parameters.  ``boundary`` names the side sets or node sets where the
 condition applies.  :doc:`/user_guide/problem_setup` explains ``block``,
-``quadrature``, ``reduced_integration`` and ``property_factors``.
+``quadrature``, ``integration`` and ``property_factors``.
 
 Three types depart from the table:
 
 - The boundary condition ``gap_heat_transfer`` derives from the base class of
-  interface conditions, which adds ``secondary_boundary`` (required) and
-  ``secondary_variable``.
+  interface conditions, which takes ``primary`` and ``secondary`` (required) in
+  place of ``boundary``, and ``secondary_variable``.
 - The nodal boundary condition ``point_Dirichlet`` takes a ``point`` in place of
   ``boundary``.
 - Each constraint declares all of its parameters.  ``periodic`` takes an

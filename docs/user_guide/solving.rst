@@ -21,17 +21,20 @@ Where the settings go
 
 You give the settings of a solve in one of two places:
 
-- In the input, which ``dualmesh.problem(...)`` builds in Python and a YAML or
+- In the input, which ``dualmesh.Problem`` builds in Python and a YAML or
   TOML case file holds for ``dualmesh run``.  The ``solver`` section sets the
   tolerance of the nonlinear solve and the PETSc options, and the ``time``
   section makes the analysis transient.  :doc:`input` lists every key.
-- At the object level, :meth:`~dualmesh.Problem.solve` and
-  :meth:`~dualmesh.Problem.solve_transient` take every setting on this page as
+- At the object level of :class:`dualmesh.engine.Problem`, the developer layer
+  that the input lowers onto, :meth:`~dualmesh.engine.Problem.solve` and
+  :meth:`~dualmesh.engine.Problem.solve_transient` take every setting on this page as
   a keyword argument.  An unknown keyword raises a ``TypeError`` that lists
   the known options of the nonlinear and the linear solve.
 
-The other settings on this page, such as ``nonlinear_solver`` or
-``max_iterations``, exist at the object level only.
+The ``solver`` section of the input takes the settings of the nonlinear and
+the linear solve on this page, such as ``nonlinear_solver`` and
+``maximum_iterations``, and the ``time`` section with its ``step_control``
+takes those of a transient run.
 
 Solve a steady problem
 ----------------------
@@ -48,7 +51,7 @@ direct linear solver:
 
    import dualmesh
 
-   plate = dualmesh.problem(mesh={"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8]}})
+   plate = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [8, 8]}}})
    plate.physics("heat_conduction")
    plate.properties(thermal_conductivity="45 W/(m*K)")
    plate.boundary_conditions("left", temperature="400 K")
@@ -68,33 +71,34 @@ In a case file, the same ``solver`` section reads:
 ``PETSc_options`` maps PETSc option names, written without the leading dash,
 to their values as text or numbers, and takes every option of
 `Choose the linear solver`_.  ``true`` gives a flag without a value, as the
-``petsc_options`` of Python do.  The solve refuses ``snes_rtol``, ``snes_atol``
+``PETSc_options`` of Python do.  The solve refuses ``snes_rtol``, ``snes_atol``
 and ``snes_stol``, which the convergence test does not read.
 
-The ``solve`` of the input prints one line that names the solve and then the
-result (``report="summary"``, the default).  ``report="full"`` also prints the
-problem and every iteration, and ``report="none"`` prints nothing.
+The ``solve`` of the input prints its header, the summary of the solve and its
+results (``report="summary"``, the default).  ``report="full"`` also prints the
+input and every iteration, and ``report="none"`` prints nothing
+(see :ref:`output-study-report`).
 
-From Python
-~~~~~~~~~~~
+From the developer layer
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
    result = problem.solve()
    print(result.converged, result.total_iterations)
 
-:meth:`~dualmesh.Problem.solve` assembles the residual :math:`\mathbf{R}` of
+:meth:`~dualmesh.engine.Problem.solve` assembles the residual :math:`\mathbf{R}` of
 the vector :math:`\mathbf{U}` of the nodal unknowns and its Jacobian
 :math:`\mathbf{J} = \partial \mathbf{R} / \partial \mathbf{U}`, solves the
 linear system :math:`\mathbf{J}\, \delta\mathbf{U} = -\mathbf{R}` for the
 update :math:`\delta\mathbf{U}`, and repeats until the convergence test
 passes.  It leaves the solution on the problem, where
-:meth:`~dualmesh.Problem.values` reads it, and returns a
-:class:`~dualmesh.SolveResult` (see `Read the result`_).
+:meth:`~dualmesh.engine.Problem.values` reads it, and returns a
+:class:`~dualmesh.engine.SolveResult` (see `Read the result`_).
 
-``report`` sets what the solve prints: ``"full"`` (the default: the problem
-with every parameter, the defaults marked, the iterations and the result),
-``"summary"`` or ``"none"``.  ``output``, an :class:`~dualmesh.Output` group,
+``report`` sets what the solve prints: ``"summary"`` (the default),
+``"full"``, which also prints the objects of the problem with every parameter,
+the defaults marked, and the iterations, or ``"none"``.  ``output``, an :class:`~dualmesh.Output` group,
 writes the fields once, at the end (see :doc:`output`).
 
 A steady flow that starts at rest takes its first Newton iterate from the
@@ -103,8 +107,7 @@ Stokes solution, the solution of the same problem without the inertia.
 Choose the nonlinear method
 ---------------------------
 
-``nonlinear_solver`` takes one of three values, written in upper or lower
-case:
+``nonlinear_solver`` takes one of three values:
 
 ``"Newton"``
    The default.  Each iteration solves with the exact Jacobian, which every
@@ -132,7 +135,7 @@ case:
 
 ``"backtracking"``
    Halves the Newton step until the scaled residual norm falls, at most
-   ``max_line_search_steps`` times (default 10).  Each trial costs one
+   ``maximum_line_search_steps`` times (default 10).  Each trial costs one
    assembly of the residual.
 
 ``"none"``
@@ -160,7 +163,7 @@ of that equation, or at the level of round-off of its rows.  An equation is
 the set of rows of one variable.  The test has no unit, so a problem
 converges in the same iterations whatever units it is written in.
 
-``max_iterations`` (default 50) limits the number of iterations.
+``maximum_iterations`` (default 50) limits the number of iterations.
 ``error_on_divergence`` (default true) sets what happens when the solve does
 not converge: with true, it raises an exception, and with false, it returns
 the result with ``converged`` false.  Set it to false in a loop of your own
@@ -252,7 +255,7 @@ errors.
 Within a nonlinear iteration, the automatic iterative solvers take the tolerance of
 Eisenstat and Walker [EisenstatWalker1996]_, which is loose while the
 residual is large and tightens as it falls.  A direct solve, a solver you
-choose with ``petsc_options`` and the solve of ``nonlinear_solver="linear"``
+choose with ``PETSc_options`` and the solve of ``nonlinear_solver="linear"``
 take ``linear_tolerance`` instead (default :math:`10^{-12}`, relative to the
 norm of the right-hand side).  Both norms take each equation over the size of its
 terms, so the test has no unit (:doc:`/theory/nonlinear_and_time`).
@@ -260,14 +263,14 @@ terms, so the test has no unit (:doc:`/theory/nonlinear_and_time`).
 Give PETSc options
 ~~~~~~~~~~~~~~~~~~
 
-``petsc_options`` takes PETSc's options as the string PETSc parses or as a
+``PETSc_options`` takes PETSc's options as the string PETSc parses or as a
 dictionary.  In a dictionary, the value ``None`` or ``True`` gives an option
 without a value, and the value ``False`` leaves the option out:
 
 .. code-block:: python
 
-   problem.solve(petsc_options="-ksp_type preonly -pc_type lu")
-   problem.solve(petsc_options={"ksp_type": "cg", "pc_type": "gamg"})
+   problem.solve(PETSc_options="-ksp_type preonly -pc_type lu")
+   problem.solve(PETSc_options={"ksp_type": "cg", "pc_type": "gamg"})
 
 The options that start with ``-snes_`` go to SNES (Scalable Nonlinear
 Equations Solvers), the nonlinear solver of PETSc that runs the iteration,
@@ -276,7 +279,9 @@ Eisenstat and Walker with a solver of your choice.  The convergence test stays
 that of ``relative_tolerance``.  The other options replace the automatic
 choice of the linear solver, and a solver you choose this way must converge
 within 5000 iterations.  The options of one solve live in a private options
-database, so they apply to that solve alone.
+database, so they apply to that solve alone.  An option that no solver reads,
+such as a misspelled name or the option of a block that the split does not
+have, would change nothing, so the solve refuses it by name.
 
 The unknowns are numbered node by node, all variables of a node together, and
 the number of variables is the block size of the matrix, which PETSc's field
@@ -294,7 +299,7 @@ Schur complement split with algebraic multigrid on both blocks is:
        " -fieldsplit_0_ksp_type preonly -fieldsplit_0_pc_type hypre"
        " -fieldsplit_1_ksp_type preonly -fieldsplit_1_pc_type hypre"
    )
-   problem.solve(petsc_options=options)
+   problem.solve(PETSc_options=options)
 
 Split a flow or a coupled problem
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -364,14 +369,14 @@ solid, also when your options choose GAMG.
 Hand the system to another solver
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:meth:`~dualmesh.Problem.linear_system` returns the residual and the Jacobian
+:meth:`~dualmesh.engine.Problem.linear_system` returns the residual and the Jacobian
 of the current Newton step as a NumPy array and a SciPy sparse matrix, for a
 solver outside PETSc.
 
 Read the result
 ---------------
 
-A :class:`~dualmesh.SolveResult` holds:
+A :class:`~dualmesh.engine.SolveResult` holds:
 
 ``converged``
    Whether the solve met the convergence test.
@@ -402,7 +407,7 @@ the time zero (``examples/transient_slab.py``):
 
    import dualmesh
 
-   quench = dualmesh.problem(mesh={"segment": {"length": "0.1 m", "cells": 40}})
+   quench = dualmesh.Problem({"mesh": {"segment": {"length": "0.1 m", "cells": 40}}})
    quench.physics("heat_conduction")
    quench.properties(
        thermal_conductivity="45 W/(m*K)",
@@ -412,7 +417,7 @@ the time zero (``examples/transient_slab.py``):
    quench.initial_conditions(temperature="573 K")
    quench.boundary_conditions("left", temperature="293 K")
    quench.boundary_conditions("right", temperature="293 K")
-   quench.time(end_time="40 s", initial_time_step="0.1 s", step_control={"by": "fixed"})
+   quench.time(end_time="40 s", time_step="0.1 s", step_control={"by": "fixed"})
    solution = quench.solve()
 
 The ``time`` section takes three keys:
@@ -420,16 +425,16 @@ The ``time`` section takes three keys:
 ``end_time`` (required)
    The time at which the run ends, a positive quantity in seconds.
 
-``initial_time_step`` (required)
+``time_step`` (required)
    The first time step, a positive quantity in seconds.
 
 ``step_control``
    How the step changes, by ``by`` and the optional key that goes with it:
 
-   - ``{by: error, relative_tolerance: 1.0e-3}``, the default: the step keeps
+   - ``{by: error, error_tolerance: 1.0e-3}``, the default: the step keeps
      the estimated error of a step at the tolerance, a number above 0 and at
      most 1.  The default tolerance is :math:`10^{-3}`.
-   - ``{by: fixed}``: the step stays at ``initial_time_step``, apart from the
+   - ``{by: fixed}``: the step stays at ``time_step``, apart from the
      retries of a step that fails to converge.
    - ``{by: iterations, target_iterations: 4}``: the step follows the number
      of nonlinear iterations of a step.  The default target is 4.
@@ -440,26 +445,26 @@ The ``time`` section takes three keys:
 The input takes the default time scheme of the problem (see
 `Choose the time scheme`_).
 
-From Python
-~~~~~~~~~~~
+From the developer layer
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
    result = problem.solve_transient(end_time=100.0, time_step=1.0, time_scheme="Crank-Nicolson")
 
-:meth:`~dualmesh.Problem.solve_transient` marches the solution from
+:meth:`~dualmesh.engine.Problem.solve_transient` marches the solution from
 ``start_time`` (default 0) to ``end_time``, with ``time_step`` the first
-step, which the ``"fixed"`` stepper keeps.  It also takes every
+step, which the step control ``{"by": "fixed"}`` keeps.  It also takes every
 setting of the steady solve, which applies to the nonlinear solve of each
 step.  A step does not take continuation.
 
 ``output``, an :class:`~dualmesh.Output` group, writes the fields at its
 output times, on which the steps land (see :doc:`output`).
-:meth:`~dualmesh.Problem.set_time_step_callback` sets a function
+:meth:`~dualmesh.engine.Problem.set_time_step_callback` sets a function
 ``callback(time, problem)`` that runs after every accepted step.
-``max_steps`` (default 0, no limit) stops the run after that many accepted
+``maximum_steps`` (default 0, no limit) stops the run after that many accepted
 steps, with ``result.next_time_step`` the step that the step control chose
-next.  ``restart`` continues a run from a checkpoint file of an
+next.  ``restart_file`` continues a run from a checkpoint file of an
 :class:`~dualmesh.Output` group with ``checkpoint_interval``.  A problem with
 inertia does not restart from a checkpoint.
 
@@ -523,34 +528,37 @@ The first-order equations of such a problem take the :math:`\theta` method
 with :math:`\theta = 1 - \alpha_f`, where
 :math:`\alpha_f = \rho_\infty / (\rho_\infty + 1)` for the
 generalized-:math:`\alpha` method and :math:`\alpha_f = 0` for Newmark.  This
-bar, fixed at one end, starts with a velocity that excites its first axial
-mode (from ``tests/python/test_dynamics.py``):
+steel bar of length :math:`1\ \mathrm{m}`, fixed at its left end, starts with
+a velocity that excites its first axial mode (after
+``tests/python/test_dynamics.py``).  The solid has the inertia of its
+``density`` in a transient run, so the input takes ``generalized_alpha``:
 
 .. code-block:: python
 
    import dualmesh
 
-   mesh = dualmesh.generate_rectangle_mesh(0, 1.0, 0, 0.1, 80, 1, element_type="Quad9")
-   problem = dualmesh.Problem(mesh)
-   solid = problem.add_physics(
-       "solid_mechanics",
-       formulation="plane_stress",
-       youngs_modulus=200.0e9,
-       poissons_ratio=0.0,
-       density=7850.0,
-       initial_condition={"velocity": ["sin(pi*x/2)", 0]},
+   bar = dualmesh.Problem()
+   bar.mesh(rectangle={"size": ["1 m", "0.1 m"], "cells": [80, 1]})
+   bar.physics("solid_mechanics", formulation="plane_stress")
+   bar.properties(Young_modulus="200 GPa", Poisson_ratio=0, density="7850 kg/m^3")
+   bar.initial_conditions(
+       displacement=["0 m", "0 m"], displacement_rate=["[1 m/s]*sin(pi*x/[2 m])", "0 m/s"]
    )
-   solid.add_boundary_condition("disp_x = 0", boundary="left")
-   solid.add_boundary_condition("disp_y = 0", boundary=["left", "top", "bottom", "right"])
-   problem.solve_transient(end_time=1.0e-4, time_step=1.0e-6)
+   bar.boundary_conditions("left", displacement=["0 m", "0 m"])
+   for side in ("bottom", "top", "right"):
+       bar.boundary_conditions(side, displacement_y="0 m")
+   bar.time(end_time="0.1 ms", time_step="1 us")
+   solution = bar.solve()
 
 Control the time step
 ~~~~~~~~~~~~~~~~~~~~~
 
-``time_stepper`` selects how the step :math:`\Delta t` changes after the
-first one.  The input names of ``step_control.by`` are in brackets.
+``step_control``, a mapping ``{"by": ...}`` in Python and the input alike,
+selects how the step :math:`\Delta t` changes after the first one.  The
+settings of each control are keywords of ``solve_transient`` and keys of
+``step_control`` in the input.
 
-``"error"`` (``error``)
+``"error"``
    The default of ``solve_transient`` and of the input.  The step keeps an
    estimate of the local
    truncation error of a step at ``error_tolerance`` (default
@@ -584,7 +592,7 @@ first one.  The input names of ``step_control.by`` are in brackets.
    with :math:`g` the ``growth_factor`` [HairerNorsettWanner1993]_.  A
    problem without a time derivative measures the change of every variable.
 
-``"fixed"`` (``fixed``)
+``"fixed"``
    The step stays at ``time_step``, and the steps land on every output time
    and on ``end_time``.  A target less than one step away takes one step,
    and a target less than two steps away takes two equal steps, each between
@@ -593,87 +601,87 @@ first one.  The input names of ``step_control.by`` are in brackets.
    size, and the steps after it grow by ``growth_factor`` each until they
    reach ``time_step`` again.  Every step has the size ``time_step`` only
    when ``time_step`` divides each interval between the start, the output
-   times and ``end_time``.  Use this stepper with such a ``time_step`` when
+   times and ``end_time``.  Use this control with such a ``time_step`` when
    the steps themselves matter, such as in a study of the convergence in the
    step.
 
-``"iteration"`` (``iterations``)
+``"iterations"``
    The step follows the number of nonlinear iterations of the last step.  A
-   step that converged in fewer than ``optimal_iterations - iteration_window``
+   step that converged in fewer than ``target_iterations - iteration_window``
    iterations grows by ``growth_factor``, and a step that needed more than
-   ``optimal_iterations + iteration_window`` shrinks by ``cutback_factor``.
-   ``optimal_iterations`` (default 4, the input's ``target_iterations``) sets
+   ``target_iterations + iteration_window`` shrinks by ``cutback_factor``.
+   ``target_iterations`` (default 4) sets
    the target, and ``iteration_window`` (default 2)
    the half-width of the band.  It costs nothing beyond the solve and leaves
    the error in time uncontrolled, so it suits a problem whose difficulty is
    the nonlinearity.
 
-``"cfl"``
-   The Courant-Friedrichs-Lewy stepper keeps the Courant number
-   :math:`C = \Delta t \max_e |\mathbf{v}| / h_e` at ``courant_number``
+``"Courant"``
+   The Courant-Friedrichs-Lewy control keeps the Courant number
+   :math:`C = \Delta t \max_e |\mathbf{v}| / h_e` at ``Courant_number``
    (default 0.5), where the maximum runs over the elements :math:`e` and the
    speeds :math:`|\mathbf{v}|` at their nodes, and :math:`h_e` is the size of
    element :math:`e`.  Each new step gives that Courant number at the
    velocity that the last step reached, and grows by at most
    ``growth_factor``.  It applies to a flow advanced by the projection (see
-   `Advance a flow by projection`_), which the input does not select, so the
-   input has no name for it.
+   `Advance a flow by projection`_), so the input refuses it without
+   ``time_integration: projection`` of ``fluid_dynamics``.
 
 ``growth_factor`` (default 2, at least 1) bounds the growth of the step from
-one step to the next.  ``min_time_step`` (default ``time_step`` divided by
-:math:`10^6`) and ``max_time_step`` (default the whole interval) bound the
+one step to the next.  ``minimum_time_step`` (default ``time_step`` divided by
+:math:`10^6`) and ``maximum_time_step`` (default the whole interval) bound the
 step.
 
 Rejected steps
 ~~~~~~~~~~~~~~
 
 A step is rejected when its nonlinear solve does not converge, or, with the
-``error`` stepper, when its estimate exceeds the tolerance.  The run restores
+``error`` control, when its estimate exceeds the tolerance.  The run restores
 the state at the start of the step and takes the step again.  A step whose
 solve failed is multiplied by ``cutback_factor`` (default 0.5, strictly between
-0 and 1).  A step that the ``error`` stepper rejected is multiplied by
+0 and 1).  A step that the ``error`` control rejected is multiplied by
 :math:`\max\bigl(0.1,\ 0.9\, (\epsilon/e)^{1/(p+1)}\bigr)`, the step that the
 estimate allows, at least a tenth of the rejected one.
 
-The run fails when a step would fall below ``min_time_step``, or when more
-than ``max_rejected_steps`` (default 10) steps in a row are rejected.  It then
+The run fails when a step would fall below ``minimum_time_step``, or when more
+than ``maximum_rejected_steps`` (default 10) steps in a row are rejected.  It then
 raises an error, or, with ``error_on_divergence=False``, returns with
-``converged`` false.  ``result.rejected_steps`` counts the rejections, and
-``result.step_history`` lists the time reached and the step taken for each
-accepted step.
+``converged`` false.  The report of the run gives the number of accepted and
+rejected steps.  At the developer layer, the result of
+:meth:`~dualmesh.engine.Problem.solve_transient` counts the rejections in
+``result.rejected_steps``, and ``result.step_history`` lists the time reached
+and the step taken for each accepted step.
 
 This steel slab, at :math:`300\ \mathrm{K}`, has one face held at
 :math:`3000\ \mathrm{K}` and the other radiating to an ambient of
-:math:`300\ \mathrm{K}`.  The radiation makes the first step hard to
-converge, and the run starts with a step far too large for two iterations, so
-the ``iteration`` stepper cuts it back (from
+:math:`300\ \mathrm{K}` with the emissivity 0.9.  The radiation makes the
+first step hard to converge, and the run starts with a step far too large for
+two iterations, so the ``iterations`` control cuts it back (after
 ``tests/python/test_time_stepping.py``):
 
 .. code-block:: python
 
    import dualmesh
-   import numpy
 
-   mesh = dualmesh.generate_line_mesh(start=0.0, end=0.05, num_elements=20)
-   problem = dualmesh.Problem(mesh)
-   problem.add_variable("temperature")
-   problem.set_values("temperature", numpy.full(mesh.num_nodes, 300.0))
-   problem.add_kernel("diffusion", variable="temperature", diffusivity=20.0)
-   problem.add_kernel("time_derivative", variable="temperature", coefficient=7800.0 * 460.0)
-   problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=3000.0)
-   # Grey-body radiation with the emissivity 0.9, as the inflow -e sigma (T^4 - T_a^4).
-   problem.add_boundary_condition(
-       "Neumann", "right", variable="temperature", flux="-5.670374419e-8*0.9*(temperature^4 - 300^4)"
+   slab = dualmesh.Problem({"mesh": {"segment": {"length": "0.05 m", "cells": 20}}})
+   slab.physics("heat_conduction")
+   slab.properties(
+       thermal_conductivity="20 W/(m*K)",
+       density="7800 kg/m^3",
+       specific_heat_capacity="460 J/(kg*K)",
    )
-   result = problem.solve_transient(
-       end_time=400.0,
-       time_step=400.0,
+   slab.initial_conditions(temperature="300 K")
+   slab.boundary_conditions("left", temperature="3000 K")
+   slab.boundary_conditions("right", radiation={"emissivity": 0.9, "ambient_temperature": "300 K"})
+   slab.time(
+       end_time="400 s",
+       time_step="400 s",
        time_scheme="backward_Euler",
-       time_stepper="iteration",
-       max_iterations=2,
-       cutback_factor=0.25,
+       step_control={"by": "iterations", "cutback_factor": 0.25},
    )
-   print(result.converged, result.rejected_steps, len(result.step_history))
+   slab.solver(maximum_iterations=2)
+   solution = slab.solve()
+   print(len(solution.times))  # The accepted steps
 
 Start a flow
 ~~~~~~~~~~~~
@@ -724,33 +732,31 @@ parameter ``time_integration`` selects:
    (:doc:`/theory/fluids`, the projection time integration).  Compute a
    steady flow with a steady solve, or with the monolithic time integration.
 
-This decaying Taylor-Green vortex in a periodic box keeps the Courant number
-at one half (after ``tests/python/test_projection.py``):
+This decaying Taylor-Green vortex in a periodic box of side
+:math:`2\pi\ \mathrm{m}` keeps the Courant number at one half (after
+``tests/python/test_projection.py``).  Two periodic interfaces join the
+opposite sides, and the side of the box is a plain number, a length in m:
 
 .. code-block:: python
 
-   import dualmesh
-   import numpy
+   import math
 
-   mesh = dualmesh.generate_rectangle_mesh(0.0, 2 * numpy.pi, 0.0, 2 * numpy.pi, 64, 64)
-   problem = dualmesh.Problem(mesh, method="FEM")
-   problem.add_physics(
-       "fluid_dynamics",
-       density=1.0,
-       dynamic_viscosity=0.01,
-       formulation="equal_order",
-       time_integration="projection",
+   import dualmesh
+
+   vortex = dualmesh.Problem()
+   vortex.mesh(rectangle={"size": [2 * math.pi, 2 * math.pi], "cells": [64, 64]})
+   vortex.method("FEM")
+   vortex.physics("fluid_dynamics", formulation="equal_order", time_integration="projection")
+   vortex.properties(density="1 kg/m^3", dynamic_viscosity="0.01 Pa*s")
+   vortex.interfaces("periodic_in_x", periodic={}, primary="left", secondary="right")
+   vortex.interfaces("periodic_in_y", periodic={}, primary="bottom", secondary="top")
+   vortex.initial_conditions(
+       velocity=["-[1 m/s]*cos(x/[1 m])*sin(y/[1 m])", "[1 m/s]*sin(x/[1 m])*cos(y/[1 m])"]
    )
-   problem.add_boundary_condition("periodic", primary="left", secondary="right")
-   problem.add_boundary_condition("periodic", primary="bottom", secondary="top")
-   problem.initialize()
-   points = numpy.asarray(mesh.points())
-   x, y = points[:, 0], points[:, 1]
-   problem.set_values("velocity_x", -numpy.cos(x) * numpy.sin(y))
-   problem.set_values("velocity_y", numpy.sin(x) * numpy.cos(y))
-   result = problem.solve_transient(
-       end_time=10.0, time_step=0.01, time_stepper="cfl", courant_number=0.5
+   vortex.time(
+       end_time="10 s", time_step="0.01 s", step_control={"by": "Courant", "Courant_number": 0.5}
    )
+   solution = vortex.solve()
 
 The pressure of an enclosed flow is fixed up to a constant, and the solver
 reports it with a mean of zero over the fluid.
@@ -774,7 +780,7 @@ common messages are these:
 
 *"the line search found no step length ..."*
    No fraction of the Newton step, down to :math:`2^{-k}` with :math:`k` the
-   value of ``max_line_search_steps``, lowers the residual.  A property with a
+   value of ``maximum_line_search_steps``, lowers the residual.  A property with a
    kink, a singular Jacobian or a problem without a solution causes this.
 
 *"the residual or the Jacobian has NaN or infinite entries"*
@@ -782,11 +788,11 @@ common messages are these:
    finite at the current solution, for example :math:`\log 0`.
 
 *"the linear solve did not converge"*
-   The solver that ``petsc_options`` chose, or the last solver of the
+   The solver that ``PETSc_options`` chose, or the last solver of the
    automatic choice, did not reach its tolerance.  The
    message gives PETSc's reason and the iterations taken.  Leave out the
    options of the linear solver for the automatic choice, or give a direct
-   solver, ``petsc_options="-ksp_type preonly -pc_type lu"``.
+   solver, ``PETSc_options="-ksp_type preonly -pc_type lu"``.
 
 *"The system is singular: the variable ... is not held by any boundary condition"*
    A group of coupled unknowns has no condition that fixes its level, so a
@@ -799,13 +805,13 @@ common messages are these:
    them into account.
 
 *"the transient solve failed at t = ..."*
-   The step was rejected ``max_rejected_steps`` times in a row or reached
-   ``min_time_step``.  Some problems have no bounded solution, so check the
-   physics before you lower ``min_time_step``.
+   The step was rejected ``maximum_rejected_steps`` times in a row or reached
+   ``minimum_time_step``.  Some problems have no bounded solution, so check the
+   physics before you lower ``minimum_time_step``.
 
 *"the solution has NaN or infinite values after the step to t = ..."*
    Either the step is too large for the explicit terms (lower ``time_step``
-   or ``courant_number``), or a property is not finite at the solution.
+   or ``Courant_number``), or a property is not finite at the solution.
 
 *"degenerate element (zero Jacobian determinant)"*
    An element has a zero or inverted volume.  ``mesh.fix_orientation()``
@@ -824,13 +830,13 @@ Threads
 ~~~~~~~
 
 The assembly loops run on several threads by OpenMP (Open Multi-Processing).
-:meth:`~dualmesh.Problem.set_num_threads` sets the number of threads, where 0,
+:meth:`~dualmesh.engine.Problem.set_num_threads` sets the number of threads, where 0,
 the default, means the OpenMP default: the value of the ``OMP_NUM_THREADS``
 environment variable, or the number of cores.  The assembly runs on one
 thread when the library was built without OpenMP, when the mesh is too small
 for threads to pay for themselves, or when any kernel, boundary condition,
 material or function of the problem is defined in Python.
-:meth:`~dualmesh.Problem.effective_threads` reports the number the assembly
+:meth:`~dualmesh.engine.Problem.effective_threads` reports the number the assembly
 uses.
 
 Processes
@@ -845,10 +851,10 @@ Interface (MPI) with ``mpiexec``:
    mpiexec -n 4 dualmesh run case.yaml
 
 Every process runs the same script and defines the same physics and objects.
-A :class:`~dualmesh.Problem` splits itself among the processes when the run
+A :class:`~dualmesh.engine.Problem` splits itself among the processes when the run
 has more than one, and each process assembles the elements of its own part of
 the mesh.  The solvers on this page run the same way in a distributed problem.
-The parameters of :class:`~dualmesh.Problem` that set the split are:
+The parameters of :class:`~dualmesh.engine.Problem` that set the split are:
 
 ``distributed``
    ``None``, the default, splits the problem when the run has more than one
@@ -865,7 +871,7 @@ The parameters of :class:`~dualmesh.Problem` that set the split are:
    hold: ``"petsc"`` (the default, PETSc's star forests) or ``"gslib"`` (the
    gather-scatter library of Nek5000).  The answer is the same with either.
 
-:meth:`~dualmesh.Problem.gathered_values` returns the values of the whole mesh
-on every process.  :meth:`~dualmesh.Problem.write_vtu` writes a distributed
+:meth:`~dualmesh.engine.Problem.gathered_values` returns the values of the whole mesh
+on every process.  :meth:`~dualmesh.engine.Problem.write_vtu` writes a distributed
 problem as one ``.vtu`` file per process and a ``.pvtu`` index, which ParaView
 opens as one data set.

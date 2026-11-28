@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 #include "dualmesh/linalg/PetscSolver.h"
 
+#include "dualmesh/core/InputParameters.h"
 #include "dualmesh/linalg/Communicator.h"
 
 #include <petscsnes.h>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -76,21 +78,110 @@ bool g_we_initialized = false;
 
 #define DM_PETSC(call) check((call), #call)
 
+/// The orthogonalization of the GMRES methods that the code chooses: classical Gram-Schmidt with a
+/// second pass wherever the first loses orthogonality.  A single pass loses it as the residual
+/// nears the tolerance 1e-12, and the iteration then stalls on rounding errors.  PETSc 3.26 gave
+/// the option its present name.
+#if PETSC_VERSION_GE(3, 26, 0)
+constexpr const char * gmresOrthogonalization =
+    "-ksp_orthogonalization_cgs_refinement_type refine_ifneeded";
+#else
+constexpr const char * gmresOrthogonalization = "-ksp_gmres_cgs_refinement_type refine_ifneeded";
+#endif
+
+/// The names of the options that a database left unread.
+std::set<std::string>
+unreadNames(PetscOptions options)
+{
+  PetscInt count = 0;
+  char ** left = nullptr;
+  char ** values = nullptr;
+  if (PetscOptionsLeftGet(options, &count, &left, &values) != 0)
+    return {};
+  std::set<std::string> names(left, left + count);
+  PetscOptionsLeftRestore(options, &count, &left, &values);
+  return names;
+}
+
+/// The options that the user gave the solvers since the last report, and those of them that a
+/// solver read (unreadOptions).  One solve of a problem may build several solvers from
+/// the same options, such as the Stokes start of a flow and its Newton solve, and each reads its
+/// part of them, so an option is unread when no solver of the solve read it.
+std::set<std::string> g_given_options, g_read_options;
+/// Whether a solver of the record spans the processes, whose record the processes then agree on.
+/// A serial problem may solve on one process alone, and its record is that process's.
+bool g_distributed_options = false;
+
+/// The names of the options of @p text, without their leading dash.
+std::set<std::string>
+optionNames(const std::string & text)
+{
+  if (text.empty())
+    return {};
+  PetscOptions options = nullptr;
+  DM_PETSC(PetscOptionsCreate(&options));
+  DM_PETSC(PetscOptionsInsertString(options, text.c_str()));
+  // A database that no one read leaves every name.
+  std::set<std::string> names = unreadNames(options);
+  PetscOptionsDestroy(&options);
+  return names;
+}
+
 /// The options of one solve, in a private database made the default while the
-/// solver is set up, so that they apply to this solve only.
+/// solver is set up, so that they apply to this solve only.  When it ends, the scope records which
+/// of the options of the user @p given it read, and gives the record the options @p introduced,
+/// those that the scope sets the solver up from.  A scope that only solves introduces none: it
+/// reads no option of the setup, which the record would take as unread.
 class ScopedOptions
 {
 public:
-  explicit ScopedOptions(const std::string & text)
+  explicit ScopedOptions(const std::string & text,
+                         const std::set<std::string> * given = nullptr,
+                         const std::set<std::string> * introduced = nullptr,
+                         bool distributed = false)
+      : _given(given), _introduced(introduced), _distributed(distributed)
   {
     DM_PETSC(PetscOptionsCreate(&_options));
     if (!text.empty())
       DM_PETSC(PetscOptionsInsertString(_options, text.c_str()));
+#ifdef PETSC_HAVE_MUMPS
+    // MUMPS shares the subtrees of its elimination tree among OpenMP threads (ICNTL(48) = 1), and
+    // then sums in an order that changes from one factorisation to the next: two solves of one
+    // system differ by round-off, and so do two runs of one problem.  A factorisation that keeps
+    // the subtrees on one thread still uses every thread inside each front, and gives the same
+    // result to the last bit for a given number of threads.  The options of the user decide when
+    // they name it.  A block of a field split reads the name of its own prefix, so every prefix
+    // whose options choose a preconditioner (a factorisation of MUMPS among them) takes it too.
+    // The names come from the text, so that asking leaves no option of the user marked as read.
+    const std::set<std::string> names = optionNames(text);
+    std::set<std::string> prefixes{""};
+    for (const std::string & name : names)
+      for (const std::string ending : {"pc_type", "pc_factor_mat_solver_type"})
+        if (name.size() >= ending.size() &&
+            name.compare(name.size() - ending.size(), ending.size(), ending) == 0)
+          prefixes.insert(name.substr(0, name.size() - ending.size()));
+    for (const std::string & prefix : prefixes)
+      if (!names.count(prefix + "mat_mumps_icntl_48"))
+        DM_PETSC(
+            PetscOptionsSetValue(_options, ("-" + prefix + "mat_mumps_icntl_48").c_str(), "0"));
+#endif
     DM_PETSC(PetscOptionsPush(_options));
   }
   ~ScopedOptions()
   {
     PetscOptionsPop();
+    if (_introduced)
+    {
+      g_given_options.insert(_introduced->begin(), _introduced->end());
+      g_distributed_options = g_distributed_options || _distributed;
+    }
+    if (_given && !_given->empty())
+    {
+      const std::set<std::string> unread = unreadNames(_options);
+      for (const std::string & name : *_given)
+        if (!unread.count(name))
+          g_read_options.insert(name);
+    }
     PetscOptionsDestroy(&_options);
   }
   ScopedOptions(const ScopedOptions &) = delete;
@@ -98,6 +189,9 @@ public:
 
 private:
   PetscOptions _options = nullptr;
+  const std::set<std::string> * _given = nullptr;
+  const std::set<std::string> * _introduced = nullptr;
+  bool _distributed = false;
 };
 
 /// The options of the default solve: GMRES with a direct factorisation, which takes MUMPS when
@@ -623,6 +717,9 @@ struct LinearSolver::Impl
   /// preconditioners of the blocks are set up at the first solve, and again after setValues, and
   /// read their options then.
   std::string options;
+  /// The options that the user gave this solver, without their leading dash, which its scopes
+  /// record as read or left (ScopedOptions).
+  std::set<std::string> given;
 
   ~Impl()
   {
@@ -690,7 +787,7 @@ struct LinearSolver::Impl
   {
     if (schur_split && !blocks)
       throw std::logic_error("dualmesh: the Schur complement split needs its blocks.");
-    const ScopedOptions scope(options);
+    const ScopedOptions scope(options, &given);
     PC pc;
     DM_PETSC(KSPGetPC(ksp, &pc));
     if (schur_split && schur_approximation == SchurApproximation::PressureMass)
@@ -822,7 +919,8 @@ LinearSolver::LinearSolver(bool distributed,
   else
     text = settings.options.empty() ? defaultOptions() : settings.options;
   s.options = text;
-  const ScopedOptions scope(text);
+  s.given = optionNames(settings.options);
+  const ScopedOptions scope(text, &s.given, &s.given, distributed);
   DM_PETSC(KSPCreate(s.comm, &s.ksp));
   DM_PETSC(KSPSetOperators(s.ksp, s.matrix, s.matrix));
   // The absolute tolerance is zero, so that the Krylov solve stops on the relative tolerance
@@ -832,7 +930,7 @@ LinearSolver::LinearSolver(bool distributed,
                             settings.relative_tolerance,
                             0.0,
                             PETSC_DEFAULT,
-                            static_cast<PetscInt>(settings.max_iterations)));
+                            static_cast<PetscInt>(settings.maximum_iterations)));
   PC pc;
   DM_PETSC(KSPGetPC(s.ksp, &pc));
   if (settings.schur)
@@ -893,8 +991,9 @@ LinearSolver::LinearSolver(bool distributed,
       DM_PETSC(PCFactorSetMatSolverType(pc, MATSOLVERMUMPS));
       const char * prefix = nullptr;
       DM_PETSC(PCGetOptionsPrefix(pc, &prefix));
-      PetscBool ordering = PETSC_FALSE;
-      DM_PETSC(PetscOptionsHasName(nullptr, prefix, "-pc_factor_mat_ordering_type", &ordering));
+      // The names of the text, so that asking marks no option as read.
+      const bool ordering = optionNames(s.options).count(std::string(prefix ? prefix : "") +
+                                                         "pc_factor_mat_ordering_type") > 0;
       if (!ordering)
         DM_PETSC(PCFactorSetMatOrderingType(pc, MATORDERINGEXTERNAL));
     }
@@ -907,6 +1006,57 @@ LinearSolver::LinearSolver(bool distributed,
 }
 
 LinearSolver::~LinearSolver() = default;
+
+void
+clearUnreadOptions()
+{
+  g_given_options.clear();
+  g_read_options.clear();
+  g_distributed_options = false;
+}
+
+std::vector<std::string>
+unreadOptions()
+{
+  std::vector<std::string> names(g_given_options.begin(), g_given_options.end());
+  std::vector<int> read(names.size(), 0);
+  for (std::size_t i = 0; i < names.size(); ++i)
+    read[i] = g_read_options.count(names[i]) ? 1 : 0;
+  const bool distributed = g_distributed_options;
+  clearUnreadOptions();
+  // An option of a distributed solver is read when a solver of any process read it, so that every
+  // process refuses the same options.  Those processes gave their solvers the same options, so they
+  // hold the same names.
+  if (distributed)
+  {
+    int count = static_cast<int>(names.size()), fewest = count, most = count;
+    MPI_Allreduce(&count, &fewest, 1, MPI_INT, MPI_MIN, PETSC_COMM_WORLD);
+    MPI_Allreduce(&count, &most, 1, MPI_INT, MPI_MAX, PETSC_COMM_WORLD);
+    if (fewest != most)
+      throw std::logic_error("dualmesh: internal error: the processes gave their solvers "
+                             "different PETSc options.");
+    MPI_Allreduce(MPI_IN_PLACE, read.data(), count, MPI_INT, MPI_MAX, PETSC_COMM_WORLD);
+  }
+  std::vector<std::string> unread;
+  for (std::size_t i = 0; i < names.size(); ++i)
+    if (!read[i])
+      unread.push_back(names[i]);
+  return unread;
+}
+
+void
+refuseUnreadOptions()
+{
+  const std::vector<std::string> names = unreadOptions();
+  if (names.empty())
+    return;
+  std::string listed;
+  for (const std::string & name : names)
+    listed += (listed.empty() ? "-" : ", -") + name;
+  throw InputError("PETSc_options: no solver read " + listed +
+                   ", so the solve took none of it. Check the name of each, and the prefix of the "
+                   "block it is meant for.");
+}
 
 void
 LinearSolver::setValues(const std::vector<double> & values)
@@ -954,7 +1104,7 @@ LinearSolver::solve(const Vector & b_owned, const Vector * guess, Result & resul
   Impl & s = *_impl;
   if (b_owned.size() != s.n_local || (guess && guess->size() != s.n_local))
     throw std::invalid_argument("dualmesh: a right-hand side of the wrong size.");
-  const ScopedOptions scope(s.options);
+  const ScopedOptions scope(s.options, &s.given);
   PetscScalar * data = nullptr;
   DM_PETSC(VecGetArray(s.b, &data));
   std::copy(b_owned.data(), b_owned.data() + s.n_local, data);
@@ -1160,7 +1310,7 @@ backtrack(SNESLineSearch line_search, void * pointer)
                    DM_PETSC(SNESLineSearchGetSNES(line_search, &snes));
                    DM_PETSC(SNESGetIterationNumber(snes, &step));
                    double alpha = step == 0 ? 1.0 : 1.0 - c.settings.relaxation;
-                   for (int k = 0; k <= c.settings.max_line_search_steps; ++k)
+                   for (int k = 0; k <= c.settings.maximum_line_search_steps; ++k)
                    {
                      DM_PETSC(VecWAXPY(W, -alpha, Y, X));
                      Vector r;
@@ -1216,7 +1366,13 @@ solveNonlinear(const NonlinearProblem & problem,
   g_callback_error.clear();
   // One database holds the options of the linear solver and those of the nonlinear solver, whose
   // prefixes differ: the blocks of a field split read theirs when they are set up, inside the solve.
-  const ScopedOptions scope(s.options + " " + settings.options);
+  // The options of the nonlinear solver are the user's too, and are checked with the others.
+  // They are introduced here, where the nonlinear solver is set up from them.
+  const std::set<std::string> nonlinear = optionNames(settings.options);
+  std::set<std::string> given = s.given;
+  given.insert(nonlinear.begin(), nonlinear.end());
+  const ScopedOptions scope(
+      s.options + " " + settings.options, &given, &nonlinear, s.comm != PETSC_COMM_SELF);
   SNES snes;
   DM_PETSC(SNESCreate(s.comm, &snes));
   Vec state, residual;
@@ -1227,7 +1383,7 @@ solveNonlinear(const NonlinearProblem & problem,
   DM_PETSC(SNESSetKSP(snes, s.ksp));
   DM_PETSC(SNESSetType(snes, SNESNEWTONLS));
   // The test of the problem decides; the tolerances of PETSc's own test are not used.
-  DM_PETSC(SNESSetTolerances(snes, 0.0, 0.0, 0.0, settings.max_iterations, 1000000000));
+  DM_PETSC(SNESSetTolerances(snes, 0.0, 0.0, 0.0, settings.maximum_iterations, 1000000000));
   DM_PETSC(SNESSetConvergenceTest(snes, convergenceTest, &context, nullptr));
   SNESLineSearch line_search;
   DM_PETSC(SNESGetLineSearch(snes, &line_search));

@@ -175,7 +175,7 @@ defineConduction(Problem & problem)
   problem.addObject(
       "body_force",
       "source",
-      params("body_force", {{"variable", std::string("temperature")}, {"value", 40.0}}));
+      params("body_force", {{"variable", std::string("temperature")}, {"source", 40.0}}));
   problem.addObject("Dirichlet",
                     "cold",
                     params("Dirichlet",
@@ -203,15 +203,15 @@ addFlow(Problem & problem, double mu)
                       name + "_viscous",
                       params("viscous_stress",
                              {{"variable", name},
-                              {"velocities", velocities},
+                              {"velocity", velocities},
                               {"dynamic_viscosity", mu},
-                              {"form", std::string("laplacian")}}));
-    problem.addObject("pressure_gradient",
-                      name + "_pressure",
-                      params("pressure_gradient",
-                             {{"variable", name},
-                              {"velocities", velocities},
-                              {"pressure", std::string("pressure")}}));
+                              {"viscous_form", std::string("laplacian")}}));
+    problem.addObject(
+        "pressure_gradient",
+        name + "_pressure",
+        params(
+            "pressure_gradient",
+            {{"variable", name}, {"velocity", velocities}, {"pressure", std::string("pressure")}}));
     problem.addObject("advection",
                       name + "_advection",
                       params("advection", {{"variable", name}, {"velocity", velocities}}));
@@ -221,7 +221,7 @@ addFlow(Problem & problem, double mu)
   problem.addObject("mass_conservation",
                     "mass",
                     params("mass_conservation",
-                           {{"variable", std::string("pressure")}, {"velocities", velocities}}));
+                           {{"variable", std::string("pressure")}, {"velocity", velocities}}));
 }
 } // namespace
 
@@ -462,7 +462,7 @@ main()
     if (partitioners.empty())
       partitioners.push_back("automatic");
     for (const auto & partitioner : partitioners)
-      for (const auto & [solver, petsc_options] : variants)
+      for (const auto & [solver, PETSc_options] : variants)
         for (const auto & gather_scatter : gather_scatters)
         {
           const std::string preconditioner =
@@ -473,7 +473,7 @@ main()
           DistributedProblem distributed(mesh, method, CoordinateSystem::Cartesian, options);
           defineConduction(distributed.local());
           SolverOptions solver_options;
-          solver_options.petsc_options = petsc_options;
+          solver_options.PETSc_options = PETSc_options;
           distributed.solveSteady(solver_options);
           const auto got = distributed.gatheredValues("temperature");
           check(got.size() == static_cast<std::size_t>(mesh.numNodes()),
@@ -500,7 +500,7 @@ main()
                         "load",
                         params("point_source",
                                {{"variable", std::string("u")},
-                                {"value", 3.0},
+                                {"source", 3.0},
                                 {"points", std::vector<double>{0.5, 0.5}}}));
       problem.addObject(
           "Dirichlet",
@@ -538,24 +538,25 @@ main()
     Mesh mesh = generateRectangleMesh(grid(16, 0.0, 2.0), grid(8), "Quad4");
     const auto define = [](Problem & problem)
     {
-      problem.addVariable("disp_x");
-      problem.addVariable("disp_y");
-      problem.addObject("small_strain_stress",
-                        "stress",
-                        params("small_strain_stress",
-                               {{"displacements", std::vector<std::string>{"disp_x", "disp_y"}},
-                                {"formulation", std::string("plane_stress")},
-                                {"youngs_modulus", 200.0},
-                                {"poissons_ratio", 0.3}}));
+      problem.addVariable("displacement_x");
+      problem.addVariable("displacement_y");
+      problem.addObject(
+          "small_strain_stress",
+          "stress",
+          params("small_strain_stress",
+                 {{"displacement", std::vector<std::string>{"displacement_x", "displacement_y"}},
+                  {"formulation", std::string("plane_stress")},
+                  {"Young_modulus", 200.0},
+                  {"Poisson_ratio", 0.3}}));
       for (int c = 0; c < 2; ++c)
       {
-        const std::string v = c == 0 ? "disp_x" : "disp_y";
-        problem.addObject(
-            "stress_divergence",
-            "equilibrium_" + v,
-            params("stress_divergence",
-                   {{"variable", v},
-                    {"displacements", std::vector<std::string>{"disp_x", "disp_y"}}}));
+        const std::string v = c == 0 ? "displacement_x" : "displacement_y";
+        problem.addObject("stress_divergence",
+                          "equilibrium_" + v,
+                          params("stress_divergence",
+                                 {{"variable", v},
+                                  {"displacement",
+                                   std::vector<std::string>{"displacement_x", "displacement_y"}}}));
         problem.addObject(
             "Dirichlet",
             "clamp_" + v,
@@ -566,9 +567,9 @@ main()
       problem.addObject("traction",
                         "load",
                         params("traction",
-                               {{"variable", std::string("disp_y")},
+                               {{"variable", std::string("displacement_y")},
                                 {"boundary", std::vector<std::string>{"right"}},
-                                {"traction", -1.0}}));
+                                {"value", -1.0}}));
     };
     auto reference_mesh = std::make_shared<Mesh>(mesh);
     Problem reference(reference_mesh, Method::DualMesh);
@@ -579,10 +580,10 @@ main()
       DistributedProblem distributed(mesh, Method::DualMesh, CoordinateSystem::Cartesian);
       define(distributed.local());
       SolverOptions solver_options;
-      solver_options.petsc_options = preconditioner;
+      solver_options.PETSc_options = preconditioner;
       distributed.solveSteady(solver_options);
       double worst = 0, scale = 0;
-      for (const char * v : {"disp_x", "disp_y"})
+      for (const char * v : {"displacement_x", "displacement_y"})
       {
         const auto expected = reference.values(v);
         const auto got = distributed.gatheredValues(v);
@@ -609,24 +610,25 @@ main()
     Mesh mesh = generateRectangleMesh(grid(15, 0.0, 2.0), grid(9), "Tri3");
     const auto define = [](Problem & problem)
     {
-      problem.addVariable("disp_x");
-      problem.addVariable("disp_y");
-      problem.addObject("small_strain_stress",
-                        "stress",
-                        params("small_strain_stress",
-                               {{"displacements", std::vector<std::string>{"disp_x", "disp_y"}},
-                                {"formulation", std::string("plane_stress")},
-                                {"youngs_modulus", 200.0},
-                                {"poissons_ratio", 0.3}}));
+      problem.addVariable("displacement_x");
+      problem.addVariable("displacement_y");
+      problem.addObject(
+          "small_strain_stress",
+          "stress",
+          params("small_strain_stress",
+                 {{"displacement", std::vector<std::string>{"displacement_x", "displacement_y"}},
+                  {"formulation", std::string("plane_stress")},
+                  {"Young_modulus", 200.0},
+                  {"Poisson_ratio", 0.3}}));
       for (int c = 0; c < 2; ++c)
       {
-        const std::string v = c == 0 ? "disp_x" : "disp_y";
-        problem.addObject(
-            "stress_divergence",
-            "equilibrium_" + v,
-            params("stress_divergence",
-                   {{"variable", v},
-                    {"displacements", std::vector<std::string>{"disp_x", "disp_y"}}}));
+        const std::string v = c == 0 ? "displacement_x" : "displacement_y";
+        problem.addObject("stress_divergence",
+                          "equilibrium_" + v,
+                          params("stress_divergence",
+                                 {{"variable", v},
+                                  {"displacement",
+                                   std::vector<std::string>{"displacement_x", "displacement_y"}}}));
         problem.addObject("Dirichlet",
                           "clamp_" + v,
                           params("Dirichlet",
@@ -637,7 +639,7 @@ main()
       problem.addObject("traction",
                         "load",
                         params("traction",
-                               {{"variable", std::string("disp_y")},
+                               {{"variable", std::string("displacement_y")},
                                 {"boundary", std::vector<std::string>{"right", "top"}},
                                 {"total_force", -3.0}}));
     };
@@ -705,7 +707,7 @@ main()
       define(distributed.local());
       distributed.solveSteady();
       double worst = 0, scale = 0;
-      for (const char * v : {"disp_x", "disp_y"})
+      for (const char * v : {"displacement_x", "displacement_y"})
       {
         const auto expected = reference.values(v);
         const auto got = distributed.gatheredValues(v);
@@ -744,7 +746,8 @@ main()
       problem.addObject(
           "body_force",
           "source",
-          params("body_force", {{"variable", std::string("u")}, {"value", std::string("source")}}));
+          params("body_force",
+                 {{"variable", std::string("u")}, {"source", std::string("source")}}));
       problem.addObject(
           "periodic",
           "periodic_x",
@@ -860,7 +863,7 @@ main()
                         "source",
                         params("body_force",
                                {{"variable", std::string("temperature")},
-                                {"value", 100.0},
+                                {"source", 100.0},
                                 {"block", std::vector<std::string>{"inner"}}}));
       problem.addObject("Dirichlet",
                         "cooled",
@@ -872,8 +875,8 @@ main()
                         "gap",
                         params("gap_heat_transfer",
                                {{"variable", std::string("temperature")},
-                                {"boundary", std::vector<std::string>{"primary"}},
-                                {"secondary_boundary", std::vector<std::string>{"secondary"}},
+                                {"primary", std::vector<std::string>{"primary"}},
+                                {"secondary", std::vector<std::string>{"secondary"}},
                                 {"gap_conductance", 50.0}}));
     };
     for (const auto & [name, method] : std::vector<std::pair<std::string, Method>>{
@@ -923,7 +926,7 @@ main()
       problem.addObject(
           "body_force",
           "source",
-          params("body_force", {{"variable", std::string("u")}, {"value", std::string("bump")}}));
+          params("body_force", {{"variable", std::string("u")}, {"source", std::string("bump")}}));
       problem.addObject("Dirichlet",
                         "walls",
                         params("Dirichlet",
@@ -939,9 +942,9 @@ main()
       // Fixed steps: the restarted run takes the ten steps of the second half of the whole run.
       TransientOptions whole;
       whole.end_time = 1.0;
-      whole.dt = 0.05;
-      whole.theta = 0.5;
-      whole.time_stepper = "fixed";
+      whole.time_step = 0.05;
+      whole.time_scheme = "Crank-Nicolson";
+      whole.step_control = "fixed";
       DistributedOptions first_options;
       DistributedProblem uninterrupted(mesh, method, CoordinateSystem::Cartesian, first_options);
       define(uninterrupted.local());
@@ -1057,8 +1060,8 @@ main()
         // Fixed steps: both runs take the eight steps of 0.05.
         TransientOptions transient;
         transient.end_time = 0.4;
-        transient.dt = 0.05;
-        transient.time_stepper = "fixed";
+        transient.time_step = 0.05;
+        transient.step_control = "fixed";
         Problem reference(std::make_shared<Mesh>(mesh), method);
         define(reference);
         reference.setTimeIntegrator(std::make_shared<ProjectionSolver>(reference, settings));
@@ -1127,8 +1130,8 @@ main()
     };
     TransientOptions transient;
     transient.end_time = 0.02;
-    transient.dt = 0.002;
-    transient.theta = 0.5;
+    transient.time_step = 0.002;
+    transient.time_scheme = "Crank-Nicolson";
 
     auto reference_mesh = std::make_shared<Mesh>(mesh);
     Problem reference(reference_mesh, Method::DualMesh);

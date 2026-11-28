@@ -30,7 +30,7 @@ class HeatConduction(Physics):
     :math:`\mathbf{q}` in :math:`\mathrm{W/m^2}`, the thermal conductivity
     :math:`k` in :math:`\mathrm{W/(m\,K)}` and the heat generated per unit
     volume :math:`s` in :math:`\mathrm{W/m^3}`.  The heat capacity term is
-    present when ``density`` and ``specific_heat`` are both given.  The
+    present when ``density`` and ``specific_heat_capacity`` are both given.  The
     conductivity is a constant, the name of a function, or, when it is not
     given, the property ``thermal_conductivity`` of the property objects of
     the problem.  The boundary condition ``heat_flux`` prescribes
@@ -39,29 +39,28 @@ class HeatConduction(Physics):
 
     type_name: ClassVar[str] = "heat_conduction"
     module: ClassVar[str] = "heat_conduction"
-    #: heat_flux, the heat leaving the body, is Neumann with the flux entering, -heat_flux.
-    #: heat_source is body_force with the volumetric heat generation.
-    kernel_words: ClassVar[dict] = {"heat_source": ("body_force", {"heat_source": "value"})}
+    #: heat_flux, the heat leaving the body, is Neumann with the inflow, -heat_flux.
     flux_name: ClassVar[str] = "heat_flux"
+    flux_unit: ClassVar[str] = "W/m^2"
 
     #: The temperature variable.
     temperature: ClassVar[str] = "temperature"
     thermal_conductivity: float | str | None = parameter(
         None,
         unit="W/(m K)",
-        description="Thermal conductivity k, a constant or the name of a function of x, y, z and t. Default: the property thermal_conductivity of the property objects of the problem, such as constant or parsed, so that the conductivity can differ between blocks and depend on the temperature.",
+        description="Thermal conductivity k: a number in SI units, the name of a function, or a formula of the position, the time and the fields, such as '1/(0.0375 + 2.165e-4*temperature)'. Default: the property thermal_conductivity of the property objects of the problem, such as constant or parsed, so that the conductivity can differ between blocks and depend on the temperature.",
     )
-    heat_source: float | str | None = parameter(
+    volumetric_heat_source: float | str | None = parameter(
         None,
         unit="W/m^3",
-        description="Heat generated per unit volume s, a constant or the name of a function. Default none: the body generates no heat.",
+        description="Heat generated per unit volume s: a number in SI units, the name of a function, or a formula. Default none: the body generates no heat.",
     )
     density: float | str | None = parameter(
         None,
         unit="kg/m^3",
-        description="Density rho of the heat capacity term rho c_p dT/dt and, with a nonisothermal_flow coupling, of the heat that the flow carries, a constant or the name of a function. Default none: the equation has a heat capacity term only when density and specific_heat are both given, and a transient solve needs it.",
+        description="Density rho of the heat capacity term rho c_p dT/dt and, with a nonisothermal_flow coupling, of the heat that the flow carries: a number in SI units, the name of a function, or a formula. Default none: the equation has a heat capacity term only when density and specific_heat_capacity are both given, and a transient solve needs it.",
     )
-    specific_heat: float | str | None = parameter(
+    specific_heat_capacity: float | str | None = parameter(
         None,
         unit="J/(kg K)",
         description="Specific heat capacity c_p of the heat capacity term and, with a nonisothermal_flow coupling, of the heat that the flow carries. Default none: no heat capacity term, as for density. A nonisothermal_flow coupling needs it.",
@@ -73,7 +72,7 @@ class HeatConduction(Physics):
     initial_condition: float | str = parameter(
         293.15,
         unit="K",
-        description="Initial temperature, a constant or the name of a function, and the starting point of Newton's method in a steady solve. Default 293.15 K, room temperature, which is close to the state of most problems.",
+        description="Initial temperature: a number in SI units, the name of a function, or a formula of the position, such as '300 + 10*x', and the starting point of Newton's method in a steady solve. Default 293.15 K, room temperature, which is close to the state of most problems.",
     )
     block: Sequence[str] = parameter(
         (),
@@ -81,9 +80,9 @@ class HeatConduction(Physics):
     )
 
     def __post_init__(self):
-        if (self.density is None) != (self.specific_heat is None):
+        if (self.density is None) != (self.specific_heat_capacity is None):
             raise InputError(
-                "heat_conduction: give both density and specific_heat for the heat capacity term, or neither."
+                "heat_conduction: give both density and specific_heat_capacity for the heat capacity term, or neither."
             )
         # An abbreviation keeps its capitals (SUPG); the lower-case spelling is accepted.
         if isinstance(self.advection_scheme, str) and self.advection_scheme.lower() == "supg":
@@ -97,7 +96,7 @@ class HeatConduction(Physics):
         plane problem: the integral of the heat flux along the outward normal, the
         quantity ``heat_flux`` of the boundary conditions.  Where the boundary
         prescribes the temperature it is the reaction there, conserved
-        exactly (:meth:`~dualmesh.Problem.boundary_flux`)."""
+        exactly (:meth:`~dualmesh.engine.Problem.boundary_flux`)."""
         return self._problem.boundary_flux(self.temperature, boundary)
 
     def _variable_units(self) -> dict:
@@ -115,8 +114,10 @@ class HeatConduction(Physics):
             diffusivity="thermal_conductivity" if conductivity is None else conductivity,
             **restrict,
         )
-        if self.heat_source is not None:
-            problem.add_kernel("body_force", variable=T, value=self.heat_source, **restrict)
+        if self.volumetric_heat_source is not None:
+            problem.add_kernel(
+                "body_force", variable=T, source=self.volumetric_heat_source, **restrict
+            )
         if self.density is not None:
             problem.add_kernel(
                 "time_derivative", variable=T, coefficient=self.heat_capacity(), **restrict
@@ -126,9 +127,9 @@ class HeatConduction(Physics):
         """The volumetric heat capacity rho c_p, a number or an expression, of the heat capacity
         term and of the heat that a flow carries."""
         numbers = (int, float)
-        if isinstance(self.density, numbers) and isinstance(self.specific_heat, numbers):
-            return float(self.density) * float(self.specific_heat)
-        return f"({self.density})*({self.specific_heat})"
+        if isinstance(self.density, numbers) and isinstance(self.specific_heat_capacity, numbers):
+            return float(self.density) * float(self.specific_heat_capacity)
+        return f"({self.density})*({self.specific_heat_capacity})"
 
     def _manufactured_terms(self, fields, coordinates, dimension):
         if self.thermal_conductivity is None:
@@ -138,11 +139,14 @@ class HeatConduction(Physics):
         T = fields[self.temperature]
         k = sympy_expression(self.thermal_conductivity)
         source = 0
-        if self.heat_source is not None:
-            source -= sympy_expression(self.heat_source)
+        if self.volumetric_heat_source is not None:
+            source -= sympy_expression(self.volumetric_heat_source)
         if self.density is not None:
             t = coordinate_symbols()[3]
             source += (
-                sympy_expression(self.density) * sympy_expression(self.specific_heat) * T.diff(t)
+                sympy_expression(self.density)
+                * sympy_expression(self.specific_heat_capacity)
+                * T.diff(t)
             )
+
         return {self.temperature: ([k * g for g in sympy_gradient(T)], source)}

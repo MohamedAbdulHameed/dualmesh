@@ -2,22 +2,21 @@
 
 A model is the balance law dm/dt + div F = s of one scalar unknown u, with internal states q
 that follow the rate laws dq/dt = g at each point (`dualmesh.model.conservation`). The
-properties of each region are substituted into its terms, which are then expanded into scalar
+properties of each block are substituted into its terms, which are then expanded into scalar
 components, differentiated where the engine needs a derivative (`dualmesh.model.calculus`)
 and written in the syntax of the engine (`engine_form.write_expression`). `engine_form.add_law`
-lowers the law on each region where its properties differ, or on the whole mesh where they do
+lowers the law on each block where its properties differ, or on the whole mesh where they do
 not, as it lowers the equations of general_form_PDE. A boundary condition on the unknown or its
 flux_name goes through `engine_form.add_boundary_condition`. A parsed_tensor property of one
 component holds each expression of the model that a postprocessor reads.
 """
 
-import collections
 from collections.abc import Mapping
 
 from dualmesh import units
 from dualmesh._core import InputError
-from dualmesh.input.schema import context, eigenvalue_symbol, generated_region, join
-from dualmesh.model import conservation_law_from_input, differentiate, graph, parse
+from dualmesh.input.schema import context, eigenvalue_symbol, generated_block, join
+from dualmesh.model import differentiate, graph, model_law_and_expressions
 from dualmesh.model.dimensions import is_zero
 from dualmesh.model.engine_form import add_law, formula_node, write_expression
 from dualmesh.units import fail
@@ -28,17 +27,20 @@ discretisation_leaves = ("time_step", "cell_size", "normal", "normal_component")
 
 
 class property_symbols(Mapping):
-    """The names that the formulas of one model read on one region.
+    """The names that the formulas of one model read on one block.
 
-    A property becomes the expression of its value on the region: a number with the unit of the
+    A property becomes the expression of its value on the block: a number with the unit of the
     property, or its formula, parsed with these same names, so a property that reads another
     one reads its value. A state of the model is the state node of its law. Every other name
     falls back to `base`, the declared names of the tree. `reads` collects the properties read.
     """
 
-    def __init__(self, properties: dict, region, base: Mapping, own: dict, coordinate_system):
+    def __init__(
+        self, properties: dict, block, base: Mapping, own: dict, coordinate_system, parameters=None
+    ):
         self.properties = properties
-        self.region = region
+        self.parameters = parameters or {}
+        self.block = block
         self.base = base
         self.own = own
         self.coordinate_system = coordinate_system
@@ -70,17 +72,22 @@ class property_symbols(Mapping):
             fail(path, "the formula reads itself through " + ", ".join(self.building) + ".")
         entry = self.properties[name]
         value = entry["value"]
-        if entry["regions"]:
-            if self.region not in entry["regions"]:
+        if entry["blocks"]:
+            if self.block not in entry["blocks"]:
                 where = (
-                    f"the region '{self.region}'"
-                    if self.region is not None
+                    f"the block '{self.block}'"
+                    if self.block is not None
                     else "a boundary condition, which takes one value everywhere"
                 )
                 fail(path, f"a model reads this property, which has no value for {where}.")
-            value = entry["regions"][self.region]
-            path = join(path, self.region)
+            value = entry["blocks"][self.block]
+            path = join(path, self.block)
         self.reads.add(name)
+        if name in self.parameters:
+            # A parameter of a sensitivity study is the settable constant of its engine name.
+            node = graph.constant(self.parameters[name], unit=entry["unit"])
+            self.cache[name] = node
+            return node
         if isinstance(value, dict):
             fail(path, "a model of your own reads constants and formulas, so it takes no table.")
         self.building.append(name)
@@ -112,25 +119,8 @@ def own_states(entry: dict) -> dict:
     return states
 
 
-def model_expressions(entry: dict, law, symbols: Mapping, coordinate_system: str) -> dict:
-    """The expressions of a model entry, each as the expression it names, in the order given."""
-    local = {law.unknown.name: law.unknown, **{node.name: node for node in law.states()}}
-    names = collections.ChainMap(local, symbols)
-    result = {}
-    for name, value in (entry.get("expressions") or {}).items():
-        if isinstance(value, dict):
-            value = value.get("value")
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            node = graph.number(float(value))
-        else:
-            node = parse(value, names, coordinate_system)
-        local[name] = node
-        result[name] = node
-    return result
-
-
 class lowered_model:
-    """One model of the input, with its law on each region, ready for the engine."""
+    """One model of the input, with its law on each block, ready for the engine."""
 
     def __init__(self, name: str, entry: dict):
         self.name = name
@@ -138,6 +128,7 @@ class lowered_model:
         self.path = join("models", name)
         self.laws = {}  # Region, or None for the whole mesh, to its conservation law
         self.expressions = {}  # Region, or None, to the expressions of the model
+        self.parameters = set()  # The engine's names of the parameters of a sensitivity study
         self.reads = set()
 
     @property
@@ -158,43 +149,54 @@ class lowered_model:
 
     @property
     def flux_unit(self) -> str:
-        return units.SI_unit_text(self.law.flux.dimension)
+        return units.SI_unit_text(self.law.flux_dimension())
 
 
-def prepare(validated: dict, engine_mesh) -> list:
-    """The models of the tree with their laws on each region and the properties they read.
+def parameter_names(validated: dict) -> dict:
+    """The engine's name of each parameter of a sensitivity study, by the name of its property:
+    a settable constant that the property object or the model reads by that name."""
+    names = validated.get("sensitivities", {}).get("parameters", ())
+    return {name: f"sensitivity_{name}" for name in names}
 
-    A model takes the value of each property on each region of the mesh. Where no property it
-    reads differs between regions, one law holds on the whole mesh.
+
+def prepare(validated: dict, engine_mesh, parameters: dict | None = None) -> list:
+    """The models of the tree with their laws on each block and the properties they read.
+
+    A model takes the value of each property on each block of the mesh. Where no property it
+    reads differs between blocks, one law holds on the whole mesh. A property of `parameters`,
+    a parameter of a sensitivity study, is the constant of its engine name, which the engine
+    varies.
     """
     entries = validated.get("models", {})
     if not entries:
         return []
     coordinate_system = validated["mesh"]["coordinate_system"]
     properties = validated.get("properties", {})
-    base = context(validated, complete=True).model_symbols
+    tree_context = context(validated, complete=True)
+    base = tree_context.model_symbols
     if "file" in validated["mesh"]:
-        regions = sorted(set(engine_mesh.block_names().values())) or [None]
+        blocks = sorted(set(engine_mesh.block_names().values())) or [None]
     else:
-        regions = [generated_region]
+        blocks = [generated_block]
     prepared = []
     for name, entry in entries.items():
         model = lowered_model(name, entry)
-        for region in regions:
+        model.parameters |= set((parameters or {}).values())
+        for block in blocks:
             symbols = property_symbols(
-                properties, region, base, own_states(entry), coordinate_system
+                properties, block, base, own_states(entry), coordinate_system, parameters
             )
-            law = conservation_law_from_input(name, entry, symbols, coordinate_system)
-            model.laws[region] = law
-            model.expressions[region] = model_expressions(entry, law, symbols, coordinate_system)
+            model.laws[block], model.expressions[block] = model_law_and_expressions(
+                name, entry, symbols, coordinate_system, tree_context.functions
+            )
             model.reads |= symbols.reads
         laws = list(model.laws.values())
         if all(_terms(law) == _terms(laws[0]) for law in laws) and all(
-            expressions == model.expressions[regions[0]]
+            expressions == model.expressions[blocks[0]]
             for expressions in model.expressions.values()
         ):
             model.laws = {None: laws[0]}
-            model.expressions = {None: model.expressions[regions[0]]}
+            model.expressions = {None: model.expressions[blocks[0]]}
         prepared.append(model)
     return prepared
 
@@ -248,8 +250,18 @@ def check(models: list, physics_fields: set, transient: bool, initial: dict) -> 
             )
         if transient and not is_zero(law.storage) and name not in initial:
             fail(
-                "initial_conditions", f"the transient model {model.name} needs the initial {name}."
+                "initial_conditions",
+                f"the transient model {model.name} needs the initial {name}, whose storage it "
+                "integrates in time.",
             )
+        if transient:
+            for state_name, state_entry in (model.entry.get("states") or {}).items():
+                if isinstance(state_entry, dict) and "initial" not in state_entry:
+                    fail(
+                        f"{model.path}.states.{state_name}",
+                        f"a transient run integrates the state {state_name} of the model "
+                        f"{model.name} in time, so it needs its initial value, such as initial: 0.",
+                    )
         if not transient and is_zero(law.flux) and is_zero(law.source):
             fail(model.path, "a steady model needs a flux or a source.")
     for name in initial:
@@ -278,14 +290,14 @@ def add(problem, models: list, variables: dict, transient: bool, dimension: int,
     """Adds the objects of each model. `read` holds the names that the postprocessors read."""
     others = {node.name: model.name for model in models for node in model.law.states()}
     for model in models:
-        for region, law in model.laws.items():
-            restriction = {} if region is None else {"block": [region]}
-            where = model.path if region is None else f"{model.path} on the region {region}"
+        for block, law in model.laws.items():
+            restriction = {} if block is None else {"block": [block]}
+            where = model.path if block is None else f"{model.path} on the block {block}"
             _check_leaves(model, law.cell_expressions(), law, variables, others, where)
             if not transient:
                 _check_steady_states(model, law, dimension)
             add_law(problem, law, variables, dimension, transient, restriction, where)
-            for name, node in model.expressions[region].items():
+            for name, node in model.expressions[block].items():
                 if name not in read:
                     continue
                 path = f"{model.path}.expressions.{name}"
@@ -305,7 +317,12 @@ def _check_leaves(model, nodes, law, variables, others, path) -> None:
     for node in graph_leaves(nodes):
         if node.kind in discretisation_leaves:
             fail(path, f"the model reads {node.kind}, which a model of your own does not take.")
-        if node.kind == "constant" and node.value is None and node.name != eigenvalue_symbol:
+        if (
+            node.kind == "constant"
+            and node.value is None
+            and node.name != eigenvalue_symbol
+            and node.name not in model.parameters
+        ):
             fail(path, f"the constant {node.name} has no value.")
         if node.kind in ("field", "field_component", "gradient_component"):
             if node.name in others and node.name not in own:
@@ -353,6 +370,7 @@ def formula_symbols(validated: dict) -> Mapping:
         context(validated, complete=True).symbols,
         {},
         validated["mesh"]["coordinate_system"],
+        parameter_names(validated),
     )
 
 

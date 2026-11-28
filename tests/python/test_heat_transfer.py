@@ -20,7 +20,7 @@ import pytest
 
 def line_problem(num_elements, length=1.0, start=0.0, method="dmcdm"):
     mesh = dualmesh.generate_line_mesh(start=start, end=start + length, num_elements=num_elements)
-    return dualmesh.Problem(mesh, method=method)
+    return dualmesh.engine.Problem(mesh, method=method)
 
 
 # ---------------------------------------------------------------------------
@@ -43,14 +43,14 @@ def test_example_3_3_1_source_with_trapezoidal_rule(case, expected):
     problem.add_kernel(
         "body_force",
         variable="u",
-        value=lambda x, y, z, t: 10.0 * math.cos(x),
+        source=lambda x, y, z, t: 10.0 * math.cos(x),
         quadrature="control_domain_trapezoid",  # F_I = 0.5 dx [f(x_A) + f(x_B)]
     )
     problem.add_boundary_condition("Dirichlet", "left", variable="u", value=0.0)
     if case == "dirichlet":
         problem.add_boundary_condition("Dirichlet", "right", variable="u", value=0.0)
     else:
-        problem.add_boundary_condition("Neumann", "right", variable="u", flux=0.0)
+        problem.add_boundary_condition("Neumann", "right", variable="u", inflow=0.0)
     problem.solve()
     computed = problem.values("u")[1 : 1 + len(expected)]
     assert computed == pytest.approx(expected, abs=5e-4)
@@ -108,10 +108,10 @@ def test_example_5_3_2_cylinder_with_heat_generation(num_elements):
     """
     outer_radius, conductivity, generation, surface_temperature = 0.01, 20.0, 2.0e8, 100.0
     mesh = dualmesh.generate_line_mesh(start=0.0, end=outer_radius, num_elements=num_elements)
-    problem = dualmesh.Problem(mesh, method="dmcdm", coordinates="axisymmetric")
+    problem = dualmesh.engine.Problem(mesh, method="dmcdm", coordinate_system="axisymmetric")
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature", diffusivity=conductivity)
-    problem.add_kernel("body_force", variable="temperature", value=generation)
+    problem.add_kernel("body_force", variable="temperature", source=generation)
     problem.add_boundary_condition(
         "Dirichlet",
         "right",
@@ -140,7 +140,7 @@ def rectangular_conduction(nx, ny, element_type="Quad4", method="dmcdm"):
         num_y_elements=ny,
         element_type=element_type,
     )
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     problem.add_variable("temperature")
     problem.add_kernel("diffusion", variable="temperature")
     problem.add_boundary_condition("Dirichlet", "right", variable="temperature", value=0.0)
@@ -202,7 +202,7 @@ def bus_bar_like_problem(conductivity_polynomial=(1.0,)):
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=0.2, y_min=0.0, y_max=0.1, num_x_elements=8, num_y_elements=8
     )
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("temperature", initial_condition=0.0)
     problem.add_kernel(
         "diffusion",
@@ -239,7 +239,7 @@ def test_example_5_4_2_linear_conduction():
     ) == pytest.approx(middle, abs=6e-3)
 
 
-@pytest.mark.parametrize("nonlinear_solver", ["newton", "picard"])
+@pytest.mark.parametrize("nonlinear_solver", ["Newton", "Picard"])
 def test_example_6_3_1_temperature_dependent_conductivity(nonlinear_solver):
     """k = k0 [1 + k1 T] with k1 = 100 K^-1 (Table 6.3.1, DMCDM column)."""
     problem = bus_bar_like_problem(conductivity_polynomial=(1.0, 100.0))
@@ -262,7 +262,7 @@ def bus_bar(nx, ny, conductivity_polynomial=(1.0,), conductivity=20.0):
     mesh = dualmesh.generate_rectangle_mesh(
         x_min=0.0, x_max=0.1, y_min=0.0, y_max=0.05, num_x_elements=nx, num_y_elements=ny
     )
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("temperature")
     problem.add_kernel(
         "diffusion",
@@ -270,7 +270,7 @@ def bus_bar(nx, ny, conductivity_polynomial=(1.0,), conductivity=20.0):
         diffusivity=conductivity,
         solution_polynomial=list(conductivity_polynomial),
     )
-    problem.add_kernel("body_force", variable="temperature", value=1.0e6)
+    problem.add_kernel("body_force", variable="temperature", source=1.0e6)
     problem.add_boundary_condition("Dirichlet", "left", variable="temperature", value=40.0)
     problem.add_boundary_condition("Dirichlet", "right", variable="temperature", value=10.0)
     problem.add_boundary_condition(
@@ -350,7 +350,7 @@ def test_example_5_4_4_advection_diffusion(Peclet, num_elements, x_values, expec
         num_x_elements=num_elements,
         num_y_elements=num_elements,
     )
-    problem = dualmesh.Problem(mesh, method="DMCDM")
+    problem = dualmesh.engine.Problem(mesh, method="DMCDM")
     problem.add_variable("u")
     problem.add_kernel("diffusion", variable="u", diffusivity=1.0 / Peclet)
     problem.add_kernel(
@@ -436,6 +436,6 @@ def test_example_6_2_4_large_deformation_bar(load, expected_tip):
     problem.add_variable("displacement")
     problem.add_kernel(large_deformation_bar(variable="displacement", axial_stiffness=1.0))
     problem.add_boundary_condition("Dirichlet", "left", variable="displacement", value=0.0)
-    problem.add_boundary_condition("Neumann", "right", variable="displacement", flux=load)
+    problem.add_boundary_condition("Neumann", "right", variable="displacement", inflow=load)
     problem.solve()
     assert problem.values("displacement")[-1] == pytest.approx(expected_tip, abs=1e-3)

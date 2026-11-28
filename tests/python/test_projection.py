@@ -4,6 +4,8 @@
 The decaying Taylor-Green vortex, u = (-cos x sin y, sin x cos y) exp(-2 nu t), checks the accuracy in space, with its velocity prescribed on the walls of [0, 2 pi]^2 and in a periodic box.
 The stagnation flow u = g(t) (x, -y), whose velocity is linear and whose pressure is quadratic, is represented exactly by quadratic elements, so its error is that of the time integration alone.
 On meshes with hanging nodes, a flow of linear velocity and pressure stays exact, and the body force balances the momentum of the fluid and the force on the walls.
+
+The tests on meshes with hanging nodes build the flow on the engine, since a mesh of the input is generated or read from a file, and so do the comparisons of a distributed problem with one on one process, and the checks of the parameters of the engine's fluid_dynamics.
 """
 
 from __future__ import annotations
@@ -12,67 +14,83 @@ import dualmesh
 import numpy
 import pytest
 from dualmesh.mms import convergence_rates
+from helpers import rectangle_mesh
 
 nu = 0.1
 
 
-methods = ["fem", "dmcdm"]
+methods = ["FEM", "DMCDM"]
 
 
-def Taylor_green(
-    n,
-    dt,
-    order=2,
-    element="Quad4",
-    periodic=False,
-    end=0.5,
-    distributed=False,
-    method="fem",
-    mesh=None,
-    **solve,
-):
-    if mesh is None:
-        mesh = dualmesh.generate_rectangle_mesh(
-            0.0, 2 * numpy.pi, 0.0, 2 * numpy.pi, n, n, element_type=element
-        )
-    problem = dualmesh.Problem(mesh, method=method, distributed=distributed)
+def Taylor_green(n, dt, element="Quad4", periodic=False, method="FEM", **time):
+    """The decaying Taylor-Green vortex in [0, 2 pi]^2 on n by n cells of element, advanced by
+    the projection of the second order to t = 0.5 with the time settings time.  Its velocity is
+    prescribed on the walls, or the box is periodic in both directions.  Returns the largest
+    nodal errors of velocity_x and of the pressure, each pressure taken about its mean."""
+    side = 2 * numpy.pi
+    vortex = dualmesh.Problem(
+        {"mesh": rectangle_mesh((side, side), (n, n), element), "method": method}
+    )
+    vortex.physics(
+        "fluid_dynamics", formulation="equal_order", time_integration="projection", time_order=2
+    )
+    vortex.properties(density="1 kg/m^3", dynamic_viscosity=f"{nu} Pa*s")
+    velocity = ["-[1 m/s]*cos(x/[1 m])*sin(y/[1 m])", "[1 m/s]*sin(x/[1 m])*cos(y/[1 m])"]
+    if periodic:
+        vortex.interfaces("across", periodic={}, primary="left", secondary="right")
+        vortex.interfaces("along", periodic={}, primary="bottom", secondary="top")
+    else:
+        decay = f"exp(-[{2 * nu} 1/s]*time)"
+        for wall in ("left", "right", "bottom", "top"):
+            vortex.boundary_conditions(wall, velocity=[f"{value}*{decay}" for value in velocity])
+    vortex.initial_conditions(velocity=velocity)
+    end = 0.5
+    vortex.time(end_time=f"{end} s", time_step=f"{dt!r} s", **time)
+    solution = vortex.solve(report="none")
+    points = solution.coordinates("pressure")
+    x, y = points[:, 0], points[:, 1]
+    factor = numpy.exp(-2 * nu * end)
+    exact_p = -0.25 * (numpy.cos(2 * x) + numpy.cos(2 * y)) * factor**2
+    p = solution.field("pressure")[:, 0]
+    velocity_error = numpy.abs(
+        solution.field("velocity")[:, 0] + numpy.cos(x) * numpy.sin(y) * factor
+    ).max()
+    pressure_error = numpy.abs((p - p.mean()) - (exact_p - exact_p.mean())).max()
+    return velocity_error, pressure_error
+
+
+def Taylor_green_on_the_engine(mesh, method, distributed):
+    """The Taylor-Green vortex with walls on mesh, in [0, 2 pi]^2, advanced by steps of 0.1 to
+    t = 0.5 on one process, as one problem or as the parts of a distributed problem.  The input
+    tree has no distributed problem on one process, so this vortex is built on the engine."""
+    problem = dualmesh.engine.Problem(mesh, method=method, distributed=distributed)
     problem.add_physics(
         "fluid_dynamics",
         density=1.0,
         dynamic_viscosity=nu,
         formulation="equal_order",
         time_integration="projection",
-        time_order=order,
     )
     decay = f"exp(-2*{nu}*t)"
-    if periodic:
-        problem.add_boundary_condition("periodic", primary="left", secondary="right")
-        problem.add_boundary_condition("periodic", primary="bottom", secondary="top")
-    else:
-        for name, value in (
-            ("velocity_x", f"-cos(x)*sin(y)*{decay}"),
-            ("velocity_y", f"sin(x)*cos(y)*{decay}"),
-        ):
-            problem.add_boundary_condition(
-                "Dirichlet",
-                ["left", "right", "bottom", "top"],
-                variable=name,
-                value=value,
-            )
+    for name, value in (
+        ("velocity_x", f"-cos(x)*sin(y)*{decay}"),
+        ("velocity_y", f"sin(x)*cos(y)*{decay}"),
+    ):
+        problem.add_boundary_condition(
+            "Dirichlet", ["left", "right", "bottom", "top"], variable=name, value=value
+        )
     problem.initialize()
     points = numpy.asarray(mesh.points())
     x, y = points[:, 0], points[:, 1]
     problem.set_values("velocity_x", -numpy.cos(x) * numpy.sin(y))
     problem.set_values("velocity_y", numpy.sin(x) * numpy.cos(y))
-    result = problem.solve_transient(end_time=end, time_step=dt, report="none", **solve)
-    factor = numpy.exp(-2 * nu * end)
-    exact_p = -0.25 * (numpy.cos(2 * x) + numpy.cos(2 * y)) * factor**2
-    p = problem.values("pressure")
-    velocity_error = numpy.abs(
-        problem.values("velocity_x") + numpy.cos(x) * numpy.sin(y) * factor
-    ).max()
-    pressure_error = numpy.abs((p - p.mean()) - (exact_p - exact_p.mean())).max()
-    return velocity_error, pressure_error, result, problem
+    problem.solve_transient(end_time=0.5, time_step=0.1, report="none")
+    return problem
+
+
+def vortex_square(n):
+    """The square [0, 2 pi]^2 of n by n quadrilaterals."""
+    return dualmesh.generate_rectangle_mesh(0.0, 2 * numpy.pi, 0.0, 2 * numpy.pi, n, n)
 
 
 def split(mesh, *rounds):
@@ -133,7 +151,7 @@ def test_the_vortex_with_walls_converges_at_second_order_in_space(method, elemen
     whose alternating triangles converge less regularly in pressure than the quadrilaterals)."""
     levels = (8, 16, 32)
     errors = [
-        Taylor_green(n, 0.8 / n, element=element, method=method, time_stepper="fixed")[:2]
+        Taylor_green(n, 0.8 / n, element=element, method=method, step_control={"by": "fixed"})
         for n in levels
     ]
     sizes = [1 / n for n in levels]
@@ -146,7 +164,7 @@ def test_the_vortex_with_walls_converges_at_second_order_in_space(method, elemen
 def test_the_vortex_in_a_periodic_box_converges_at_second_order(method):
     levels = (8, 16, 32, 64)
     errors = [
-        Taylor_green(n, 0.4 / n, periodic=True, method=method, time_stepper="fixed")[:2]
+        Taylor_green(n, 0.4 / n, periodic=True, method=method, step_control={"by": "fixed"})
         for n in levels
     ]
     sizes = [1 / n for n in levels]
@@ -156,31 +174,27 @@ def test_the_vortex_in_a_periodic_box_converges_at_second_order(method):
     assert min(convergence_rates(sizes, [e[1] for e in errors])[1:]) > 1.9
 
 
-def stagnation(dt, order, method="fem"):
+def stagnation(dt, order, method):
     """u = g(t) (x, -y), p = -(g' + g^2) x^2 / 2 + (g' - g^2) y^2 / 2 with g = 1 + sin(2 t) / 2, on quadratic elements, which represent it exactly."""
-    mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 3, 3, element_type="Quad9")
-    problem = dualmesh.Problem(mesh, method=method, distributed=False)
-    problem.add_physics(
+    flow = dualmesh.Problem({"mesh": rectangle_mesh((1.0, 1.0), (3, 3), "Quad9"), "method": method})
+    flow.physics(
         "fluid_dynamics",
-        density=1.0,
-        dynamic_viscosity=0.05,
         formulation="equal_order",
         time_integration="projection",
         time_order=order,
     )
-    g = "(1+0.5*sin(2*t))"
-    walls = ["left", "right", "bottom", "top"]
-    problem.add_boundary_condition("Dirichlet", walls, variable="velocity_x", value=f"{g}*x")
-    problem.add_boundary_condition("Dirichlet", walls, variable="velocity_y", value=f"-{g}*y")
-    problem.initialize()
-    points = numpy.asarray(mesh.points())
+    flow.properties(density="1 kg/m^3", dynamic_viscosity="0.05 Pa*s")
+    g = "[1 1/s]*(1 + 0.5*sin([2 1/s]*time))"
+    for wall in ("left", "right", "bottom", "top"):
+        flow.boundary_conditions(wall, velocity=[f"{g}*x", f"-{g}*y"])
+    flow.initial_conditions(velocity=["[1 1/s]*x", "-[1 1/s]*y"])
+    flow.time(end_time="1 s", time_step=f"{dt} s", step_control={"by": "fixed"})
+    solution = flow.solve(report="none")
+    points = solution.coordinates("pressure")
     x, y = points[:, 0], points[:, 1]
-    problem.set_values("velocity_x", x)
-    problem.set_values("velocity_y", -y)
-    problem.solve_transient(end_time=1.0, time_step=dt, time_stepper="fixed", report="none")
     G, G_p = 1 + 0.5 * numpy.sin(2.0), numpy.cos(2.0)
     exact = -(G_p + G * G) * x * x / 2 + (G_p - G * G) * y * y / 2
-    p = problem.values("pressure")
+    p = solution.field("pressure")[:, 0]
     return numpy.abs((p - p.mean()) - (exact - exact.mean())).max()
 
 
@@ -195,15 +209,15 @@ def test_the_time_integration_has_its_order(method, order, expected):
 @pytest.mark.parametrize("method", methods)
 def test_small_steps_keep_the_accuracy_of_equal_order_elements(method):
     """The splitting weighs the divergence by beta_0 / dt, which would vanish as a stabilization with the step; the cap at 1 / tau keeps the answer of a small step that of a large one."""
-    large = Taylor_green(16, 0.1, method=method, time_stepper="fixed")[:2]
-    small = Taylor_green(16, 0.004, method=method, time_stepper="fixed")[:2]
+    large = Taylor_green(16, 0.1, method=method, step_control={"by": "fixed"})
+    small = Taylor_green(16, 0.004, method=method, step_control={"by": "fixed"})
     assert small[0] < 1.1 * large[0] and small[1] < 1.2 * large[1]
 
 
 @pytest.mark.parametrize("method", methods)
 def test_the_distributed_path_gives_the_serial_answer(method):
-    serial = Taylor_green(8, 0.1, method=method)[3]
-    distributed = Taylor_green(8, 0.1, distributed=True, method=method)[3]
+    serial = Taylor_green_on_the_engine(vortex_square(8), method, distributed=False)
+    distributed = Taylor_green_on_the_engine(vortex_square(8), method, distributed=True)
     for name in ("velocity_x", "velocity_y"):
         assert numpy.asarray(distributed.gathered_values(name)) == pytest.approx(
             serial.values(name), abs=1e-9
@@ -212,7 +226,9 @@ def test_the_distributed_path_gives_the_serial_answer(method):
 
 def flow(**parameters):
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 4, 4)
-    problem = dualmesh.Problem(mesh, method=parameters.pop("method", "fem"), distributed=False)
+    problem = dualmesh.engine.Problem(
+        mesh, method=parameters.pop("method", "fem"), distributed=False
+    )
     problem.add_physics(
         "fluid_dynamics",
         density=parameters.pop("density", 1.0),
@@ -240,7 +256,7 @@ def test_a_flow_of_the_projection_takes_the_laplacian_form_in_every_solve():
     """The pressure of the projection is that of the laplacian form, so a flow of the projection
     takes it by default, in its steady solves as in its steps, which share the do-nothing outflow."""
     mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 2, 2)
-    problem = dualmesh.Problem(mesh, method="fem")
+    problem = dualmesh.engine.Problem(mesh, method="fem")
     physics = problem.add_physics(
         "fluid_dynamics", density=1.0, dynamic_viscosity=0.1, time_integration="projection"
     )
@@ -251,7 +267,7 @@ def test_a_term_the_projection_does_not_split_is_refused():
     """A traction on the boundary would need the pressure of the splitting to follow it, so it is
     refused rather than dropped."""
     problem = flow(formulation="equal_order")
-    problem.add_boundary_condition("Neumann", variable="velocity_x", boundary="right", flux=1.0)
+    problem.add_boundary_condition("Neumann", variable="velocity_x", boundary="right", inflow=1.0)
     with pytest.raises(ValueError, match="acts on the flow"):
         problem.solve_transient(end_time=0.1, time_step=0.05, report="none")
 
@@ -259,42 +275,41 @@ def test_a_term_the_projection_does_not_split_is_refused():
 def test_an_open_boundary_needs_its_pressure():
     """The pressure equation of the splitting takes the pressure on a boundary without a
     prescribed velocity from a condition, so a flow open there without one is refused."""
-    problem = flow(formulation="equal_order")
-    problem.add_boundary_condition(
-        "Dirichlet", ["left", "bottom", "top"], variable="velocity_x", value=0.0
+    box = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [4, 4]}}, "method": "FEM"}
     )
-    problem.add_boundary_condition(
-        "Dirichlet", ["left", "bottom", "top"], variable="velocity_y", value=0.0
-    )
+    box.physics("fluid_dynamics", formulation="equal_order", time_integration="projection")
+    box.properties(density="1 kg/m^3", dynamic_viscosity="0.1 Pa*s")
+    for wall in ("left", "bottom", "top"):
+        box.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+    box.initial_conditions(velocity=["0 m/s", "0 m/s"])
+    box.time(end_time="0.1 s", time_step="0.05 s")
     with pytest.raises(ValueError, match="'right' is open"):
-        problem.solve_transient(end_time=0.1, time_step=0.05, report="none")
+        box.solve(report="none")
 
 
-def open_channel(method, viscous_form, time_integration, time_step=0.02, time_stepper="fixed"):
+def open_channel(method, viscous_form, time_integration, time_step=0.02, by="fixed"):
     """A parabolic inflow into a channel of 16 by 8 quadrilaterals with the pressure zero at its
     open right end, in the steady state: of a steady solve, or of the projection marched to
     t = 10, ten times the viscous time of the width.  Returns the velocity at the outlet."""
-    mesh = dualmesh.generate_rectangle_mesh(0.0, 2.0, 0.0, 1.0, 16, 8)
-    problem = dualmesh.Problem(mesh, method=method, distributed=False)
-    physics = problem.add_physics(
-        "fluid_dynamics",
-        density=1.0,
-        dynamic_viscosity=0.1,
-        formulation="equal_order",
-        viscous_form=viscous_form,
-        time_integration=time_integration,
+    channel = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["2 m", "1 m"], "cells": [16, 8]}}, "method": method}
     )
-    physics.add_boundary_condition(["velocity_x = 4*y*(1 - y)", "velocity_y = 0"], boundary="left")
-    physics.add_boundary_condition(["velocity_x = 0", "velocity_y = 0"], boundary=["top", "bottom"])
-    physics.add_boundary_condition("pressure = 0", boundary="right")
+    options = {"time_integration": time_integration} if time_integration == "projection" else {}
+    channel.physics(
+        "fluid_dynamics", formulation="equal_order", viscous_form=viscous_form, **options
+    )
+    channel.properties(density="1 kg/m^3", dynamic_viscosity="0.1 Pa*s")
+    channel.boundary_conditions("left", velocity_x="4*y*(1 - y)", velocity_y="0 m/s")
+    for wall in ("top", "bottom"):
+        channel.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+    channel.boundary_conditions("right", pressure="0 Pa")
     if time_integration == "projection":
-        problem.solve_transient(
-            end_time=10.0, time_step=time_step, time_stepper=time_stepper, report="none"
-        )
-    else:
-        problem.solve(report="none")
-    nodes = problem.mesh.boundary_nodes("right")
-    return numpy.array([problem.values("velocity_x")[nodes], problem.values("velocity_y")[nodes]])
+        channel.initial_conditions(velocity=["0 m/s", "0 m/s"])
+        channel.time(end_time="10 s", time_step=f"{time_step} s", step_control={"by": by})
+    solution = channel.solve(report="none")
+    outlet = numpy.isclose(solution.coordinates("velocity")[:, 0], 2.0)
+    return solution.field("velocity")[outlet].T
 
 
 @pytest.mark.parametrize("method", methods)
@@ -320,54 +335,58 @@ def test_error_control_reaches_the_steady_state_of_a_small_fixed_step(method, vi
     the divergence in the pressure equation, and with it the steady state, would change with the
     step, by more than the error estimate can follow, so the steps stay below it.  The run then
     reaches the steady state of a small fixed step: 1e-10 to 2e-9 apart (measured)."""
-    adaptive = open_channel(method, viscous_form, "projection", time_stepper="error")
+    adaptive = open_channel(method, viscous_form, "projection", by="error")
     fixed = open_channel(method, viscous_form, "projection", time_step=0.01)
     assert numpy.abs(adaptive - fixed).max() < 1e-7
 
 
-def test_the_body_force_of_the_flow_is_applied():
-    """A uniform body force on a fluid at rest in a periodic box accelerates it uniformly: u = f t / rho."""
-    mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 4, 4)
-    problem = dualmesh.Problem(mesh, method="fem", distributed=False)
-    problem.add_physics(
-        "fluid_dynamics",
-        density=2.0,
-        dynamic_viscosity=0.1,
-        formulation="equal_order",
-        time_integration="projection",
-        body_force=[3.0, 0.0],
+@pytest.mark.parametrize(
+    "control", [{}, {"step_control": {"by": "Courant", "Courant_number": 0.5}}]
+)
+def test_the_body_force_of_the_flow_is_applied(control):
+    """The weight of a fluid of density 2 kg/m^3 at rest in a periodic box, under the
+    acceleration 1.5 m/s^2, is the uniform body force f = 3 N/m^3, which accelerates it
+    uniformly: u = f t / rho, with the error control of the step and with the Courant control of
+    the projection."""
+    box = dualmesh.Problem(
+        {"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [4, 4]}}, "method": "FEM"}
     )
-    problem.add_boundary_condition("periodic", primary="left", secondary="right")
-    problem.add_boundary_condition("periodic", primary="bottom", secondary="top")
-    problem.solve_transient(end_time=0.5, time_step=0.1, report="none")
-    assert problem.values("velocity_x") == pytest.approx(3.0 * 0.5 / 2.0, rel=1e-9)
-    assert numpy.abs(problem.values("velocity_y")).max() < 1e-12
+    box.physics("fluid_dynamics", formulation="equal_order", time_integration="projection")
+    box.properties(density="2 kg/m^3", dynamic_viscosity="0.1 Pa*s")
+    box.gravity(["1.5 m/s^2", "0 m/s^2"])
+    box.interfaces("across", periodic={}, primary="left", secondary="right")
+    box.interfaces("along", periodic={}, primary="bottom", secondary="top")
+    box.initial_conditions(velocity=["0 m/s", "0 m/s"])
+    box.time(end_time="0.5 s", time_step="0.1 s", **control)
+    velocity = box.solve(report="none").field("velocity")
+    assert velocity[:, 0] == pytest.approx(3.0 * 0.5 / 2.0, rel=1e-9)
+    assert numpy.abs(velocity[:, 1]).max() < 1e-12
 
 
-def driven_channel(method, **steps):
-    """A body force f = 3 drives the flow through a channel of 8 by 6 triangles, periodic in x, to
-    its steady state at t = 4.  Returns the force on the walls, minus the sum of the reactions,
-    and the largest nodal difference from the Poiseuille profile u = f y (1 - y) / (2 mu)."""
-    mesh = dualmesh.generate_rectangle_mesh(0.0, 2.0, 0.0, 1.0, 8, 6, element_type="Tri3")
-    problem = dualmesh.Problem(mesh, method=method, distributed=False)
-    problem.add_physics(
-        "fluid_dynamics",
-        density=1.0,
-        dynamic_viscosity=1.0,
-        formulation="equal_order",
-        time_integration="projection",
-        body_force=[3.0, 0.0],
+def driven_channel(method, time_step):
+    """A body force f = 3 N/m^3 drives the flow through a channel of 8 by 6 triangles, periodic in
+    x, from rest to its steady state at t = 4 s, by fixed steps of time_step in s. Returns the
+    force on the walls, minus the sum of the reactions, and the largest nodal difference from
+    the Poiseuille profile u = f y (1 - y) / (2 mu)."""
+    channel = dualmesh.Problem(
+        {"mesh": rectangle_mesh((2.0, 1.0), (8, 6), "Tri3"), "method": method}
     )
-    problem.add_boundary_condition("periodic", primary="left", secondary="right")
-    for name in ("velocity_x", "velocity_y"):
-        problem.add_boundary_condition("Dirichlet", ["bottom", "top"], variable=name, value=0.0)
-    problem.solve_transient(end_time=4.0, report="none", **steps)
-    force = problem.boundary_flux("velocity_x", "bottom") + problem.boundary_flux(
-        "velocity_x", "top"
+    channel.physics("fluid_dynamics", formulation="equal_order", time_integration="projection")
+    channel.properties(
+        density="1 kg/m^3",
+        dynamic_viscosity="1 Pa*s",
+        body_force_density=["3 N/m^3", "0 N/m^3"],
     )
-    y = problem.node_coordinates()[:, 1]
-    profile = numpy.abs(problem.values("velocity_x") - 1.5 * y * (1.0 - y)).max()
-    return force, profile
+    channel.interfaces("ends", periodic={}, primary="left", secondary="right")
+    for wall in ("bottom", "top"):
+        channel.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+    channel.postprocessors("walls", flow="traction_x", boundary=["bottom", "top"])
+    channel.initial_conditions(velocity=["0 m/s", "0 m/s"])
+    channel.time(end_time="4 s", time_step=f"{time_step!r} s", step_control={"by": "fixed"})
+    solution = channel.solve(report="none")
+    y = solution.coordinates("velocity")[:, 1]
+    profile = numpy.abs(solution.field("velocity")[:, 0] - 1.5 * y * (1.0 - y)).max()
+    return solution.postprocessor("walls")[-1], profile
 
 
 @pytest.mark.parametrize("method", methods)
@@ -382,7 +401,7 @@ def test_the_steady_state_is_that_of_the_stabilized_flow_below_the_cap(method):
     methods on 6 linear elements across), which a wrong viscosity or body force would miss by a
     factor.  Above it the steady state depends on the step (docs/theory/fluids.rst): the steady force balance of a flow is that of
     the monolithic solve (test_conservation.py)."""
-    runs = [driven_channel(method, time_step=dt, time_stepper="fixed") for dt in (0.004, 0.002)]
+    runs = [driven_channel(method, dt) for dt in (0.004, 0.002)]
     (force, _), (fine_force, profile) = runs
     assert force == pytest.approx(fine_force, rel=1e-8)
     assert fine_force == pytest.approx(3.0 * 2.0 * 1.0, rel=1e-6)
@@ -399,7 +418,7 @@ def accelerating_shear(mesh, dimension, method, **steps):
     and every hanging constraint hold, and linear in time, which the backward difference and the
     extrapolation hold.  Returns the largest errors of the velocity and of the pressure."""
     velocities = ["velocity_x", "velocity_y", "velocity_z"][:dimension]
-    problem = dualmesh.Problem(mesh, method=method, distributed=False)
+    problem = dualmesh.engine.Problem(mesh, method=method, distributed=False)
     problem.add_physics(
         "fluid_dynamics",
         density=1.0,
@@ -456,7 +475,7 @@ def test_small_steps_keep_a_linear_flow_exact_across_hanging_nodes(time_step):
     weight for the whole control domain, so a velocity without divergence adds nothing, also
     where it jumps across the side of a polygon cell, and the flow stays exact."""
     velocity_error, pressure_error = accelerating_shear(
-        square_with_hanging_nodes(), 2, "dmcdm", time_step=time_step, time_stepper="fixed"
+        square_with_hanging_nodes(), 2, "dmcdm", time_step=time_step, step_control={"by": "fixed"}
     )
     assert velocity_error < 1e-7
     assert pressure_error < 1e-6
@@ -470,14 +489,14 @@ def test_a_body_force_accelerates_the_fluid_as_one_across_hanging_nodes(method):
     solves of the projection stop at a relative residual of 1e-10, so each step leaves a
     velocity_y of about 1e-10 of the speed U = f t / rho that the fluid reaches, and the steps
     add theirs."""
-    problem = dualmesh.Problem(square_with_hanging_nodes(), method=method, distributed=False)
+    problem = dualmesh.engine.Problem(square_with_hanging_nodes(), method=method, distributed=False)
     problem.add_physics(
         "fluid_dynamics",
         density=2.0,
         dynamic_viscosity=0.1,
         formulation="equal_order",
         time_integration="projection",
-        body_force=[3.0, 0.0],
+        body_force_density=[3.0, 0.0],
     )
     problem.add_boundary_condition("periodic", primary="left", secondary="right")
     problem.add_boundary_condition("periodic", primary="bottom", secondary="top")
@@ -506,14 +525,14 @@ def test_a_body_force_accelerates_the_fluid_as_one_across_nodes_hanging_on_perio
         dualmesh.generate_box_mesh(0, 1, 0, 1, 0, 1, 4, 4, 4, element_type="Hex8"),
         lambda centre: numpy.allclose(centre[1:], (0.375, 0.375)) and centre[0] in (0.125, 0.875),
     )
-    problem = dualmesh.Problem(mesh, method=method, distributed=False)
+    problem = dualmesh.engine.Problem(mesh, method=method, distributed=False)
     problem.add_physics(
         "fluid_dynamics",
         density=2.0,
         dynamic_viscosity=0.1,
         formulation="equal_order",
         time_integration=time_integration,
-        body_force=[3.0, 0.0, 0.0],
+        body_force_density=[3.0, 0.0, 0.0],
     )
     for primary, secondary in (("left", "right"), ("bottom", "top"), ("back", "front")):
         problem.add_boundary_condition("periodic", primary=primary, secondary=secondary)
@@ -534,14 +553,14 @@ def test_the_reactions_balance_the_body_force_across_hanging_nodes():
         dualmesh.generate_rectangle_mesh(0.0, 2.0, 0.0, 1.0, 8, 4, element_type="Quad4"),
         lambda centre: 0.25 < centre[1] < 0.5,
     )
-    problem = dualmesh.Problem(mesh, method="fem", distributed=False)
+    problem = dualmesh.engine.Problem(mesh, method="fem", distributed=False)
     problem.add_physics(
         "fluid_dynamics",
         density=1.0,
         dynamic_viscosity=1.0,
         formulation="equal_order",
         time_integration="projection",
-        body_force=[3.0, 0.0],
+        body_force_density=[3.0, 0.0],
     )
     problem.add_boundary_condition("periodic", primary="left", secondary="right")
     for name in ("velocity_x", "velocity_y"):
@@ -562,13 +581,10 @@ def test_the_distributed_path_gives_the_serial_answer_across_hanging_nodes(metho
 
     def mesh():
         h = numpy.pi / 4
-        square = dualmesh.generate_rectangle_mesh(
-            0.0, 2 * numpy.pi, 0.0, 2 * numpy.pi, 8, 8, element_type="Quad4"
-        )
-        return split(square, near((3.5 * h, 3.5 * h)), near((3.25 * h, 3.25 * h)))
+        return split(vortex_square(8), near((3.5 * h, 3.5 * h)), near((3.25 * h, 3.25 * h)))
 
-    serial = Taylor_green(8, 0.1, method=method, mesh=mesh())[3]
-    distributed = Taylor_green(8, 0.1, distributed=True, method=method, mesh=mesh())[3]
+    serial = Taylor_green_on_the_engine(mesh(), method, distributed=False)
+    distributed = Taylor_green_on_the_engine(mesh(), method, distributed=True)
     for name in ("velocity_x", "velocity_y"):
         assert numpy.asarray(distributed.gathered_values(name)) == pytest.approx(
             serial.values(name), abs=1e-9
@@ -584,28 +600,23 @@ def axisymmetric_stagnation(dt, method):
     pressure p = -rho ((g' / 4 + g^2 / 8) r^2 + (g^2 - g') z^2 / 2).  Quadratic elements represent
     it exactly, so its error is that of the time integration alone.  Returns the largest error of
     the pressure."""
-    mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 3, 3, element_type="Quad9")
-    problem = dualmesh.Problem(mesh, method=method, coordinates="axisymmetric", distributed=False)
-    problem.add_physics(
-        "fluid_dynamics",
-        density=1.0,
-        dynamic_viscosity=0.05,
-        formulation="equal_order",
-        time_integration="projection",
+    mesh = rectangle_mesh((1.0, 1.0), (3, 3), "Quad9")
+    jet = dualmesh.Problem(
+        {"mesh": {**mesh, "coordinate_system": "axisymmetric"}, "method": method}
     )
-    g = "(1+0.5*sin(2*t))"
-    walls = ["left", "right", "bottom", "top"]
-    problem.add_boundary_condition("Dirichlet", walls, variable="velocity_r", value=f"{g}*x/2")
-    problem.add_boundary_condition("Dirichlet", walls, variable="velocity_z", value=f"-{g}*y")
-    problem.initialize()
-    points = numpy.asarray(mesh.points())
+    jet.physics("fluid_dynamics", formulation="equal_order", time_integration="projection")
+    jet.properties(density="1 kg/m^3", dynamic_viscosity="0.05 Pa*s")
+    g = "[1 1/s]*(1 + 0.5*sin([2 1/s]*time))"
+    for wall in ("left", "right", "bottom", "top"):
+        jet.boundary_conditions(wall, velocity_r=f"{g}*r/2", velocity_z=f"-{g}*z")
+    jet.initial_conditions(velocity=["[1 1/s]*r/2", "-[1 1/s]*z"])
+    jet.time(end_time="1 s", time_step=f"{dt} s", step_control={"by": "fixed"})
+    solution = jet.solve(report="none")
+    points = solution.coordinates("pressure")
     r, z = points[:, 0], points[:, 1]
-    problem.set_values("velocity_r", r / 2)
-    problem.set_values("velocity_z", -z)
-    problem.solve_transient(end_time=1.0, time_step=dt, time_stepper="fixed", report="none")
     G, G_p = 1 + 0.5 * numpy.sin(2.0), numpy.cos(2.0)
     exact = -((G_p / 4 + G * G / 8) * r * r + (G * G - G_p) * z * z / 2)
-    p = problem.values("pressure")
+    p = solution.field("pressure")[:, 0]
     return numpy.abs((p - p.mean()) - (exact - exact.mean())).max()
 
 
@@ -622,21 +633,20 @@ def test_an_axisymmetric_flow_has_the_order_of_the_time_integration(method):
 def test_the_Taylor_Hood_element_keeps_a_linear_flow_exact():
     """The accelerating shear flow on quadratic elements with a linear pressure (the Taylor-Hood
     element), whose pressure equation tests with the linear functions of the corners."""
-    mesh = dualmesh.generate_rectangle_mesh(0.0, 1.0, 0.0, 1.0, 4, 4, element_type="Quad9")
-    problem = dualmesh.Problem(mesh, method="fem", distributed=False)
-    physics = problem.add_physics(
-        "fluid_dynamics", density=1.0, dynamic_viscosity=0.1, time_integration="projection"
-    )
-    assert physics.formulation == "Taylor-Hood"
-    walls = mesh.sideset_names()
-    problem.add_boundary_condition("Dirichlet", walls, variable="velocity_x", value="1+0.5*t+y")
-    problem.add_boundary_condition("Dirichlet", walls, variable="velocity_y", value=0.0)
-    problem.initialize()
-    points = numpy.asarray(mesh.points())
+    shear = dualmesh.Problem({"mesh": rectangle_mesh((1.0, 1.0), (4, 4), "Quad9"), "method": "FEM"})
+    shear.physics("fluid_dynamics", formulation="Taylor-Hood", time_integration="projection")
+    shear.properties(density="1 kg/m^3", dynamic_viscosity="0.1 Pa*s")
+    for wall in ("left", "right", "bottom", "top"):
+        shear.boundary_conditions(
+            wall, velocity=["[1 m/s] + [0.5 m/s^2]*time + [1 1/s]*y", "0 m/s"]
+        )
+    shear.initial_conditions(velocity=["[1 m/s] + [1 1/s]*y", "0 m/s"])
+    shear.time(end_time="0.5 s", time_step="0.1 s")
+    solution = shear.solve(report="none")
+    points = solution.coordinates("velocity")
     x, y = points[:, 0], points[:, 1]
-    problem.set_values("velocity_x", 1.0 + y)
-    problem.solve_transient(end_time=0.5, time_step=0.1, report="none")
-    assert numpy.abs(problem.values("velocity_x") - (1.25 + y)).max() < 1e-7
-    assert numpy.abs(problem.values("velocity_y")).max() < 1e-7
-    p = problem.values("pressure")
+    velocity = solution.field("velocity")
+    assert numpy.abs(velocity[:, 0] - (1.25 + y)).max() < 1e-7
+    assert numpy.abs(velocity[:, 1]).max() < 1e-7
+    p = solution.field("pressure")[:, 0]
     assert numpy.abs((p - p.mean()) - (-0.5 * x - (-0.5 * x).mean())).max() < 1e-7

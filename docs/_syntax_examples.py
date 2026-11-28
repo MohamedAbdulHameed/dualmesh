@@ -63,7 +63,7 @@ rock.  Give the tensor as its diagonal or in full, row by row:
 .. code-block:: python
 
    # Orthotropic: ten times more conductive along x than along y.
-   problem.add_kernel("anisotropic_diffusion", variable="temperature", diffusivity_tensor=[10.0, 1.0])
+   problem.add_kernel("anisotropic_diffusion", variable="temperature", diffusivity=[10.0, 1.0])
 
    # The full tensor, row by row, for principal axes rotated by 30 degrees.
    import numpy
@@ -71,7 +71,7 @@ rock.  Give the tensor as its diagonal or in full, row by row:
    c, s = numpy.cos(numpy.pi / 6), numpy.sin(numpy.pi / 6)
    k = numpy.array([[10.0, 0.0], [0.0, 1.0]])
    r = numpy.array([[c, -s], [s, c]])
-   problem.add_kernel("anisotropic_diffusion", variable="temperature", diffusivity_tensor=list((r @ k @ r.T).ravel()))
+   problem.add_kernel("anisotropic_diffusion", variable="temperature", diffusivity=list((r @ k @ r.T).ravel()))
 """,
 )
 
@@ -111,10 +111,10 @@ number, a function, a property or an expression of the fields:
    import numpy
 
    problem.add_function("source", lambda x, y, z, t: 10.0 * numpy.cos(x))
-   problem.add_kernel("body_force", variable="u", value="source")
+   problem.add_kernel("body_force", variable="u", source="source")
 
    # A heat source in W/m^3 that grows with the temperature.
-   problem.add_kernel("body_force", variable="temperature", value="1e5*(1 + 0.01*temperature)")
+   problem.add_kernel("body_force", variable="temperature", source="1e5*(1 + 0.01*temperature)")
 
 The ``quadrature`` keyword sets the rule that integrates the source.  The
 trapezoidal rule over the whole control domain, the source rule of the finite
@@ -122,7 +122,7 @@ volume method of [Reddy2024]_, is ``control_domain_trapezoid``:
 
 .. code-block:: python
 
-   problem.add_kernel("body_force", variable="u", value="source", quadrature="control_domain_trapezoid")
+   problem.add_kernel("body_force", variable="u", source="source", quadrature="control_domain_trapezoid")
 """,
 )
 
@@ -142,9 +142,9 @@ The names of the velocity variables of a flow make it the transport by that
 flow.  With the coefficient :math:`\rho c_p`, the density :math:`\rho` in
 :math:`\mathrm{kg/m^3}` times the specific heat capacity :math:`c_p` in
 :math:`\mathrm{J/(kg\,K)}`, it is the heat that the flow carries, which the
-``nonisothermal_flow`` coupling adds.  With the coefficient :math:`\rho` on a
-velocity component, it is the inertia of the flow, which ``fluid_dynamics``
-adds:
+``nonisothermal_flow`` coupling of a problem with ``heat_conduction`` and
+``fluid_dynamics`` adds.  With the coefficient :math:`\rho` on a velocity
+component, it is the inertia of the flow, which ``fluid_dynamics`` adds:
 
 .. code-block:: python
 
@@ -203,13 +203,13 @@ as the mass of the natural frequencies:
    import dualmesh
 
    mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=40)
-   problem = dualmesh.Problem(mesh)
+   problem = dualmesh.engine.Problem(mesh)
    problem.add_variable("u", initial_condition=lambda x, y, z, t: numpy.sin(numpy.pi * x))
    problem.add_kernel("diffusion", variable="u")
    problem.add_kernel("second_time_derivative", variable="u", coefficient=1.0)
    problem.add_boundary_condition("Dirichlet", ["left", "right"], variable="u", value=0.0)
    problem.solve_transient(end_time=1.0, time_step=0.01)
-   problem.solve_eigenvalue(num_modes=3).frequencies  # close to 0.5, 1.0 and 1.5 Hz
+   problem.solve_eigenvalue(count=3).frequencies  # close to 0.5, 1.0 and 1.5 Hz
 
 The ``density`` of ``solid_mechanics`` adds it to every displacement.
 """,
@@ -219,11 +219,13 @@ _add(
     "stiffness_damping",
     r"""
 ``stiffness_damping`` is the stiffness-proportional part of Rayleigh damping,
-which ``solid_mechanics`` adds for ``damping={"stiffness": b}``:
+which ``solid_mechanics`` with inertia adds for the property
+``Rayleigh_stiffness_coefficient``, such as
+``Rayleigh_stiffness_coefficient: 1e-5 s``:
 
 .. code-block:: python
 
-   problem.add_kernel("stiffness_damping", variable=["u", "v"], displacements=["u", "v"], formulation="plane_strain", coefficient=1e-5)
+   problem.add_kernel("stiffness_damping", variable=["u", "v"], displacement=["u", "v"], formulation="plane_strain", Rayleigh_stiffness_coefficient=1e-5)
 
 A mode of angular frequency :math:`\omega` in :math:`\mathrm{rad/s}` then has
 the damping ratio :math:`\zeta = b \omega / 2`, with the coefficient :math:`b`
@@ -296,27 +298,30 @@ supplies:
 
 A boundary without a boundary condition has a zero normal flux, which is an
 insulated surface in heat transfer and a traction-free surface in elasticity.
+In the input, a key of ``boundary_conditions`` that holds a field, such as
+``temperature: 300 K`` or ``displacement_x: 0 m``, lowers onto this
+condition.
 """,
 )
 
 _add(
     "Neumann",
     r"""
-``Neumann`` prescribes the secondary member of the duality pair: ``flux`` is
+``Neumann`` prescribes the secondary member of the duality pair: ``inflow`` is
 the flux :math:`-\mathbf{n} \cdot \mathbf{F}` that enters the body, with the
 flux :math:`\mathbf{F}` of the equation and the outward unit normal
 :math:`\mathbf{n}`.  In heat conduction :math:`\mathbf{F}` is the heat flux,
-so a positive ``flux`` is heat that enters the body:
+so a positive ``inflow`` is heat that enters the body:
 
 .. code-block:: python
 
    # One watt per square metre entering through the right edge.
-   problem.add_boundary_condition("Neumann", variable="temperature", boundary="right", flux=1.0)
+   problem.add_boundary_condition("Neumann", variable="temperature", boundary="right", inflow=1.0)
 
 A boundary without a boundary condition has a zero flux, so an insulated or
-symmetry boundary needs no object.  The physics write the same condition as
-text, with the flux that leaves the body:
-``heat.add_boundary_condition("heat_flux = -1", boundary="right")``.
+symmetry boundary needs no object.  In the input, the same condition is the
+outward heat flux of a boundary, the flux that leaves the body:
+``right: {heat_flux: -1 W/m^2}``.
 """,
 )
 
@@ -326,7 +331,7 @@ _add(
 ``Robin`` is the mixed condition :math:`-\mathbf{n} \cdot \mathbf{F} = q_0 -
 h_c (u - u_\infty)` on the flux that enters the body, with the flux
 :math:`\mathbf{F}` of the equation, the outward unit normal :math:`\mathbf{n}`,
-the prescribed part :math:`q_0` (``flux``), the transfer coefficient
+the prescribed part :math:`q_0` (``inflow``), the transfer coefficient
 :math:`h_c` (``transfer_coefficient``) and the ambient value
 :math:`u_\infty` (``ambient_value``).  It describes convection into a
 surrounding medium, a contact resistance and a spring support.  ``Neumann``
@@ -337,8 +342,8 @@ is the case :math:`h_c = 0`:
    # Convection from a fin tip into air at 293.15 K.
    problem.add_boundary_condition("Robin", variable="temperature", boundary="right", transfer_coefficient=2.0, ambient_value=293.15)
 
-The physics write the same condition as text, in their own terms:
-``heat.add_boundary_condition("heat_flux = 2*(temperature - 293.15)", boundary="right")``.
+In the input, the same condition is a convection of the boundary:
+``right: {convection: {heat_transfer_coefficient: 2 W/(m^2*K), ambient_temperature: 293.15 K}}``.
 """,
 )
 
@@ -366,7 +371,14 @@ node after it:
 
 A value prescribed on the secondary boundary must also be prescribed on the
 primary one.  The condition works with ``method="FEM"`` and
-``method="DMCDM"``, in serial and in parallel.
+``method="DMCDM"``, in serial and in parallel.  In the input, a periodic
+interface joins two boundaries for every field of the problem, with the
+translation between their centroids:
+
+.. code-block:: yaml
+
+   interfaces:
+     ends: {periodic: {}, primary: left, secondary: right}
 """,
 )
 
@@ -380,10 +392,10 @@ however far away, so place the point on a node of the mesh:
 .. code-block:: python
 
    # A concentrated force at the centre of the span.
-   problem.add_point_source(variable="deflection", value=-1000.0, points=[0.5])
+   problem.add_point_source(variable="deflection", source=-1000.0, points=[0.5])
 
    # A heat source at every node of a named node set.
-   problem.add_point_source(variable="temperature", value=50.0, boundary="heater_nodes")
+   problem.add_point_source(variable="temperature", source=50.0, boundary="heater_nodes")
 
 In a plane-stress or plane-strain model the thickness multiplies a traction
 and leaves a point source unchanged, so give the total force through the
@@ -413,12 +425,12 @@ _add(
     "stress_divergence",
     r"""
 ``stress_divergence`` is the equilibrium equation of the displacements.  One
-call adds the equation of every displacement listed in ``displacements``, and
+call adds the equation of every displacement listed in ``displacement``, and
 ``variable`` restricts it to some of them:
 
 .. code-block:: python
 
-   problem.add_kernel("stress_divergence", displacements=["displacement_x", "displacement_y"], thickness=0.01)
+   problem.add_kernel("stress_divergence", displacement=["displacement_x", "displacement_y"], thickness=0.01)
 
 The thickness multiplies the whole equation of a plane problem, and the
 ``traction`` and ``pressure`` conditions of the same displacement read it
@@ -435,20 +447,21 @@ _add(
 ``traction`` applies one component of a surface traction, that of the
 equation named by ``variable``.  The load is the traction itself, in force
 per unit area, or the total force on the boundary, which the condition
-spreads uniformly over the area of the boundary.  ``traction`` and
+spreads uniformly over the area of the boundary.  ``value`` and
 ``total_force`` define the same load, so give one of them:
 
 .. code-block:: python
 
    # A uniform shear of 1 MPa on the right edge, acting along +y.
-   problem.add_boundary_condition("traction", variable="displacement_y", boundary="right", traction=1.0e6)
+   problem.add_boundary_condition("traction", variable="displacement_y", boundary="right", value=1.0e6)
 
    # A force of 150 N along -y on the side set 'grip', whatever its area.
    problem.add_boundary_condition("traction", variable="v", boundary="grip", total_force=-150.0)
 
 In a plane problem the thickness is that of the ``stress_divergence`` of the
-same displacement.  The ``solid_mechanics`` physics writes the load as text:
-``solid.add_boundary_condition("traction = [0, 1e6]", boundary="right")``.
+same displacement.  In the input, a boundary of ``solid_mechanics`` takes the
+load as ``right: {traction: [0 Pa, 1 MPa]}`` or
+``grip: {total_force: [0 N, -150 N]}``.
 """,
 )
 
@@ -457,13 +470,13 @@ _add(
     """
 ``pressure`` applies a pressure normal to a surface, the usual load on a
 vessel, a dam or the surface of a hole in a plate.  One call loads every
-displacement listed in ``displacements``:
+displacement listed in ``displacement``:
 
 .. code-block:: python
 
-   problem.add_boundary_condition("pressure", boundary="inner", displacements=["displacement_x", "displacement_y"], pressure=10.0e6)
+   problem.add_boundary_condition("pressure", boundary="inner", displacement=["displacement_x", "displacement_y"], value=10.0e6)
 
-A positive pressure acts inward, against the outward normal.
+A positive ``value`` acts inward, against the outward normal.
 """,
 )
 
@@ -476,14 +489,14 @@ g`, and leaves the tangential displacements free: a roller on an inclined or
 curved face.  A Lagrange multiplier, the variable of the condition, is the
 normal force at each node of the boundary and holds the condition exactly.
 ``stiffness_scale``, of the size of the stiffness of a node, scales the
-equation of the condition and changes the conditioning only.  The physics
-level adds it with
-``solid.add_boundary_condition("normal_displacement = 0", boundary=...)``:
+equation of the condition and changes the conditioning only.  In the input,
+a boundary of ``solid_mechanics`` takes it as
+``inclined_face: {normal_displacement: 0 m}``:
 
 .. code-block:: python
 
    problem.add_variable("normal_force", unit="N")
-   problem.add_boundary_condition("normal_displacement", "inclined_face", variable="normal_force", displacements=["disp_x", "disp_y"], value=0.0, stiffness_scale=2.0e10)
+   problem.add_boundary_condition("normal_displacement", "inclined_face", variable="normal_force", displacement=["displacement_x", "displacement_y"], value=0.0, stiffness_scale=2.0e10)
 """,
 )
 
@@ -503,13 +516,13 @@ variables:
 
    for name in ("axial", "deflection", "moment"):
        problem.add_variable(name)
-   problem.add_kernel("beam_Euler-Bernoulli_mixed", axial_displacement="axial", transverse_displacement="deflection", bending_moment="moment", extensional_stiffness=2.0e9, bending_stiffness=2.0e6, transverse_load=-1.0e3)
+   problem.add_kernel("beam_Euler-Bernoulli_mixed", axial_displacement="axial", transverse_displacement="deflection", bending_moment="moment", axial_stiffness=2.0e9, bending_stiffness=2.0e6, line_load=-1.0e3)
 
 The boundary conditions follow the duality pairs.  A clamped end prescribes
 the deflection and leaves the moment free, because the zero slope is the
 natural condition of the moment equation.  A simply supported end prescribes
-the deflection and a zero moment.  ``solid_mechanics`` with
-``formulation="beam"`` adds these kernels.
+the deflection and a zero moment.  In the input, ``solid_mechanics`` with
+``formulation: beam`` adds these kernels.
 """,
 )
 
@@ -519,15 +532,16 @@ _add(
 The shear-deformable beam in displacement form carries the axial
 displacement, the deflection and the rotation of the cross-section.  A thin
 beam locks in shear unless the shear terms are integrated with one point, so
-the kernel of the rotation equation takes the one-point rule, as the
-``solid_mechanics`` physics adds it:
+the kernel of the rotation equation takes the one-point rule.
+``solid_mechanics`` adds it in this way for ``theory: Timoshenko`` with
+``beam_formulation: displacement``:
 
 .. code-block:: python
 
-   beam = dict(axial_displacement="axial", transverse_displacement="deflection", rotation="rotation", extensional_stiffness=2.0e9, bending_stiffness=2.0e6, shear_stiffness=6.4e8, transverse_load=-1.0e3)
+   beam = dict(axial_displacement="axial", transverse_displacement="deflection", section_rotation="rotation", axial_stiffness=2.0e9, bending_stiffness=2.0e6, shear_stiffness=6.4e8, line_load=-1.0e3)
    for variable in ("axial", "deflection"):
        problem.add_kernel("beam_Timoshenko_displacement", variable=variable, **beam)
-   problem.add_kernel("beam_Timoshenko_displacement", variable="rotation", quadrature="midpoint", reduced_integration=True, **beam)
+   problem.add_kernel("beam_Timoshenko_displacement", variable="rotation", quadrature="midpoint", integration="reduced", **beam)
 """,
 )
 
@@ -543,78 +557,98 @@ deflection :math:`w` in :math:`\mathrm{m}`, the bending moment :math:`M` in
 
 .. code-block:: python
 
-   problem.add_kernel("beam_Timoshenko_mixed", axial_displacement="axial", transverse_displacement="deflection", bending_moment="moment", extensional_stiffness=2.0e9, bending_stiffness=2.0e6, shear_stiffness=6.4e8, transverse_load=-1.0e3)
+   problem.add_kernel("beam_Timoshenko_mixed", axial_displacement="axial", transverse_displacement="deflection", bending_moment="moment", axial_stiffness=2.0e9, bending_stiffness=2.0e6, shear_stiffness=6.4e8, line_load=-1.0e3)
 """,
 )
 
 _add(
     "circular_plate_first_order",
-    """
+    r"""
 ``circular_plate_first_order`` is the shear-deformable model of an
 axisymmetric circular plate, on a one-dimensional radial mesh in axisymmetric
 coordinates [ReddyBeams2022]_.  ``solid_mechanics`` with
-``formulation="circular_plate"`` adds it twice: once without the transverse
-shear (``shear_treatment="exclude"``) and once with the shear alone on a
-reduced rule (``shear_treatment="only"``), which removes shear locking in
-thin plates:
+``formulation: circular_plate`` and ``theory: first_order`` adds it twice:
+once without the transverse shear (``shear_treatment="exclude"``) and once
+with the shear alone on a reduced rule (``shear_treatment="only"``), which
+removes shear locking in thin plates.  A steel plate of radius
+:math:`1\,\mathrm{m}` and thickness :math:`1\,\mathrm{cm}`, simply supported
+at its edge, under a uniform load:
 
 .. code-block:: python
 
    import dualmesh
 
-   mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=32)
-   problem = dualmesh.Problem(mesh, coordinates="axisymmetric")
-   plate = problem.add_physics("solid_mechanics", formulation="circular_plate", theory="first_order", youngs_modulus=2.0e11, poissons_ratio=0.3, thickness=0.01, transverse_load=1.0e3)
-   plate.add_boundary_condition(["disp_r = 0", "phi = 0"], boundary="left")
-   plate.add_boundary_condition("disp_z = 0", boundary="right")
+   plate = dualmesh.Problem(
+       {
+           "mesh": {
+               "segment": {"length": "1 m", "cells": 32},
+               "coordinate_system": "axisymmetric",
+           }
+       }
+   )
+   plate.physics(
+       "solid_mechanics", formulation="circular_plate", theory="first_order", thickness="1 cm"
+   )
+   plate.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
+   plate.loads(surface_load="1 kPa")
+   plate.boundary_conditions("left", displacement_r="0 m", section_rotation_r="0 rad")
+   plate.boundary_conditions("right", displacement_z="0 m")
+   plate.postprocessors("centre", value="displacement_z", point=["0 m"])
+   solution = plate.solve()
 
-Symmetry at the centre prescribes the radial displacement and the rotation
-to be zero.  The edge condition prescribes the deflection, and a clamped edge
-prescribes the rotation as well.
+Symmetry at the centre holds the radial displacement and the rotation at
+zero.  The edge condition prescribes the deflection, and a clamped edge
+(``fixed: true``) prescribes the rotation as well.
 """,
 )
 
 _add(
     "circular_plate_classical_mixed",
-    """
+    r"""
 ``circular_plate_classical_mixed`` is the classical, shear-rigid model of an
 axisymmetric circular plate [ReddyBeams2022]_, written in terms of the radial
-displacement, the deflection and the radial bending moment:
+displacement, the deflection and the radial bending moment.
+``solid_mechanics`` adds it for ``formulation: circular_plate`` with
+``theory: classical``.  The plate of ``circular_plate_first_order`` by this
+theory takes these conditions:
 
 .. code-block:: python
 
-   import dualmesh
+   plate.physics(
+       "solid_mechanics", formulation="circular_plate", theory="classical", thickness="1 cm"
+   )
+   plate.boundary_conditions("left", displacement_r="0 m")
+   plate.boundary_conditions("right", displacement_r="0 m", displacement_z="0 m")
 
-   mesh = dualmesh.generate_line_mesh(start=0.0, end=1.0, num_elements=32)
-   problem = dualmesh.Problem(mesh, coordinates="axisymmetric")
-   plate = problem.add_physics("solid_mechanics", formulation="circular_plate", theory="classical", youngs_modulus=2.0e11, poissons_ratio=0.3, thickness=0.01, transverse_load=1.0e3)
-   plate.add_boundary_condition("disp_r = 0", boundary="left")
-   plate.add_boundary_condition(["disp_r = 0", "disp_z = 0"], boundary="right")
-   # The physics holds the moment of the simply supported edge at zero.  A clamped
-   # edge ("fixed") keeps its zero slope, the natural condition of the moment.
-
-The moment is a nodal unknown, so the solution gives it without a
-differentiation of the deflection.
+The physics holds the moment of the simply supported edge at zero.  A clamped
+edge (``fixed: true``) keeps its zero slope, the natural condition of the
+moment.  The moment is a nodal unknown, the field ``radial_bending_moment``,
+so the solution gives it without a differentiation of the deflection.
 """,
 )
 
 _add(
     "plate_first_order",
-    """
+    r"""
 The shear-deformable rectangular plate carries five variables: two in-plane
-displacements, the deflection and two rotations.  With ``von_karman=True`` it
-models moderate rotations, as a thin plate needs under a load large enough to
-stretch its mid-plane:
+displacements, the deflection and two rotations.  ``solid_mechanics`` adds it
+for ``formulation: plate``.  With ``kinematics: von_Karman`` it models
+moderate rotations, as a thin plate needs under a load large enough to
+stretch its mid-plane.  A steel plate of side :math:`1\,\mathrm{m}` and
+thickness :math:`1\,\mathrm{cm}`, held on its four edges:
 
 .. code-block:: python
 
    import dualmesh
 
-   mesh = dualmesh.generate_rectangle_mesh(x=[0.0, 1.0], y=[0.0, 1.0], num_elements=[16, 16])
-   problem = dualmesh.Problem(mesh)
-   plate = problem.add_physics("solid_mechanics", formulation="plate", youngs_modulus=2.0e11, poissons_ratio=0.3, thickness=0.01, transverse_load=1.0e5, von_karman=True)
-   plate.add_boundary_condition(["disp_x = 0", "disp_y = 0", "disp_z = 0"], boundary=["left", "right", "bottom", "top"])
-   problem.solve()
+   plate = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [16, 16]}}})
+   plate.physics("solid_mechanics", formulation="plate", kinematics="von_Karman", thickness="1 cm")
+   plate.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
+   plate.loads(surface_load="100 kPa")
+   for edge in ("left", "right", "bottom", "top"):
+       plate.boundary_conditions(edge, displacement=["0 m", "0 m", "0 m"])
+   plate.postprocessors("centre", value="displacement_z", point=["0.5 m", "0.5 m"])
+   solution = plate.solve()
 
 When Newton's method does not converge at the full load, the solve ramps the
 load up from zero by itself.
@@ -635,7 +669,7 @@ of the velocity by itself adds the inertia of the Navier-Stokes equations:
 .. code-block:: python
 
    velocities = ["velocity_x", "velocity_y"]
-   problem.add_kernel("viscous_stress", variable=velocities, velocities=velocities, dynamic_viscosity=1.0)
+   problem.add_kernel("viscous_stress", variable=velocities, velocity=velocities, dynamic_viscosity=1.0)
 
 The ``fluid_dynamics`` physics adds the complete set of kernels.
 """,
@@ -653,7 +687,7 @@ The penalty formulation replaces the pressure by
 .. code-block:: python
 
    velocities = ["velocity_x", "velocity_y"]
-   problem.add_kernel("penalty_incompressibility", variable=velocities, velocities=velocities, penalty_parameter=1.0e8)
+   problem.add_kernel("penalty_incompressibility", variable=velocities, velocity=velocities, penalty_parameter=1.0e8)
 
 The penalty term needs a reduced quadrature rule, which is its default, since
 a rule with more points locks the velocity field.
@@ -680,17 +714,16 @@ Prandtl number, with the dynamic viscosity :math:`\mu`:
 .. code-block:: python
 
    rayleigh, prandtl = 1.0e5, 0.71
-   problem.add_kernel("Boussinesq_buoyancy", variable="v", velocities=["u", "v"], temperature="temperature", gravity=[0.0, -1.0], volumetric_expansion_coefficient=rayleigh * prandtl)
+   problem.add_kernel("Boussinesq_buoyancy", variable="v", velocity=["u", "v"], temperature="temperature", gravity=[0.0, -1.0], volumetric_expansion_coefficient=rayleigh * prandtl)
    problem.solve()
 
 The default ``density`` of 1 is the value of the non-dimensional equations.
 When Newton's method does not converge on a strongly buoyant flow, the steady
-solve ramps the buoyancy up from a fluid at rest.  The ``nonisothermal_flow``
-coupling of a ``heat_conduction`` and a ``fluid_dynamics`` physics adds this
-kernel when it is given ``gravity`` and
-``volumetric_expansion_coefficient``.  The example
-``examples/natural_convection`` solves a cavity of air with it through the
-input.
+solve ramps the buoyancy up from a fluid at rest.  The input adds this
+kernel to a problem with ``fluid_dynamics`` and ``heat_conduction`` under
+``gravity``, with the properties ``volumetric_expansion_coefficient`` and
+``reference_temperature``.  The example ``examples/natural_convection``
+solves a cavity of air with it.
 """,
 )
 
@@ -707,17 +740,17 @@ the temperature, and its parameter is that of ``momentum_stabilization``:
 
 .. code-block:: python
 
-   problem.add_kernel("heat_streamline_stabilization", variable="temperature", velocities=["u", "v"])
+   problem.add_kernel("heat_streamline_stabilization", variable="temperature", velocity=["u", "v"])
 
-The ``nonisothermal_flow`` coupling adds it, with the values of the
-``heat_conduction`` physics, when that physics has ``advection_scheme="SUPG"``,
-its default:
+The input adds it to a problem with ``fluid_dynamics`` and
+``heat_conduction``, with the conductivity and the heat capacity of its
+properties, when ``advection_scheme`` is ``SUPG``, its default:
 
-.. code-block:: python
+.. code-block:: yaml
 
-   flow = problem.add_physics("fluid_dynamics", dynamic_viscosity=0.71, density=1.0)
-   heat = problem.add_physics("heat_conduction", thermal_conductivity=1.0e-4, density=1.0, specific_heat=1.0)
-   problem.add_coupling("nonisothermal_flow", heat_conduction=heat, fluid_dynamics=flow)
+   physics:
+     fluid_dynamics: {}
+     heat_conduction: {advection_scheme: SUPG}
 """,
 )
 
@@ -734,7 +767,7 @@ the element centroids.  Give it the penalty parameter of the
 .. code-block:: python
 
    velocities = ["velocity_x", "velocity_y"]
-   problem.add_property("penalty_pressure", velocities=velocities, penalty_parameter=1.0e8)
+   problem.add_property("penalty_pressure", velocity=velocities, penalty_parameter=1.0e8)
    problem.solve()
    pressure = problem.property_at_centroids("pressure")
 """,
@@ -744,18 +777,14 @@ _add(
     "pressure_gradient",
     """
 ``pressure_gradient`` is the pressure part of the stress in one momentum
-equation of a formulation with a pressure variable.  The ``fluid_dynamics``
-physics adds it, with the viscous stress and the mass equation:
+equation of a formulation with a pressure variable.  ``fluid_dynamics`` adds
+it, with the viscous stress and the mass equation, for the formulations
+``equal_order`` and ``Taylor-Hood``.  To add it yourself, give the momentum
+equations it belongs to:
 
 .. code-block:: python
 
-   flow = problem.add_physics("fluid_dynamics", dynamic_viscosity=1.0, density=100.0, formulation="equal_order")
-
-To add it yourself, give the momentum equations it belongs to:
-
-.. code-block:: python
-
-   problem.add_kernel("pressure_gradient", variable=["u", "v"], velocities=["u", "v"], pressure="pressure")
+   problem.add_kernel("pressure_gradient", variable=["u", "v"], velocity=["u", "v"], pressure="pressure")
 """,
 )
 
@@ -770,8 +799,8 @@ takes no stabilisation:
 
 .. code-block:: python
 
-   problem.add_kernel("mass_conservation", variable="pressure", velocities=["u", "v"])
-   problem.add_boundary_condition("mass_flux", variable="pressure", boundary=["left", "right", "bottom", "top"], velocities=["u", "v"])
+   problem.add_kernel("mass_conservation", variable="pressure", velocity=["u", "v"])
+   problem.add_boundary_condition("mass_flux", variable="pressure", boundary=["left", "right", "bottom", "top"], velocity=["u", "v"])
 
 An enclosed flow, whose boundaries all prescribe the velocity, fixes its
 pressure up to a constant only.  The solve gives that pressure a mean of
@@ -789,7 +818,7 @@ included:
 
 .. code-block:: python
 
-   problem.add_kernel("momentum_stabilization", variable=["u", "v"], velocities=["u", "v"])
+   problem.add_kernel("momentum_stabilization", variable=["u", "v"], velocity=["u", "v"])
 """,
 )
 
@@ -803,7 +832,7 @@ set:
 
 .. code-block:: python
 
-   problem.add_boundary_condition("mass_flux", variable="pressure", boundary=["inlet", "outlet", "walls"], velocities=["u", "v"])
+   problem.add_boundary_condition("mass_flux", variable="pressure", boundary=["inlet", "outlet", "walls"], velocity=["u", "v"])
 """,
 )
 
@@ -827,8 +856,8 @@ _add(
     r"""
 ``gap_heat_transfer`` transfers heat across a thin gap between two bodies
 meshed separately, such as a shaft and the sleeve around it.  Each
-integration point of ``boundary``, the primary surface, is paired with the
-closest point of ``secondary_boundary``.  The heat flux
+integration point of ``primary``, the primary surface, is paired with the
+closest point of ``secondary``.  The heat flux
 :math:`h_g (T_s - T_p)`, with the gap conductance :math:`h_g` in
 :math:`\mathrm{W/(m^2\,K)}` and the temperatures :math:`T_s` and :math:`T_p`
 of the secondary and primary surfaces, enters the primary body, and the same
@@ -838,7 +867,14 @@ function, and radiation is added when both emissivities are positive:
 
 .. code-block:: python
 
-   problem.add_boundary_condition("gap_heat_transfer", variable="T", boundary=["shaft_outer"], secondary_boundary=["sleeve_inner"], gap_conductance=5000.0)
+   problem.add_boundary_condition("gap_heat_transfer", variable="T", primary=["shaft_outer"], secondary=["sleeve_inner"], gap_conductance=5000.0)
+
+In the input, the same gap is an interface of ``heat_conduction``:
+
+.. code-block:: yaml
+
+   interfaces:
+     gap: {gap_heat_transfer: {gap_conductance: 5 kW/(m^2*K)}, primary: shaft_outer, secondary: sleeve_inner}
 """,
 )
 
@@ -849,8 +885,9 @@ _add(
 the uniform strain ``strain_zz``: the integral of the axial stress
 :math:`\sigma_{zz}` over the section balances the axial force, which a
 ``body_force`` of :math:`F/A` on the same variable gives, with the force
-:math:`F` and the area :math:`A` of the section.  The ``solid_mechanics``
-physics adds it with ``formulation="generalized_plane_strain"``:
+:math:`F` and the area :math:`A` of the section.  In the input,
+``solid_mechanics`` adds it for ``formulation: generalized_plane_strain``, and
+the key ``axial_force`` of ``loads`` gives :math:`F`:
 
 .. code-block:: python
 
@@ -883,13 +920,15 @@ the complementarity conditions :math:`g \ge 0`, :math:`p_c \ge 0` and
 Coulomb's law.  The surfaces need not match, and they may slide.
 ``stiffness_scale``, of the order of :math:`E/h` with Young's modulus
 :math:`E` and the element size :math:`h`, changes the convergence and leaves
-the solution unchanged.  The physics level adds it with
-``solid.add_boundary_condition("contact", primary=..., secondary=...)``:
+the solution unchanged.  In the input, a contact interface of
+``solid_mechanics`` adds it, such as
+``joint: {contact: {friction_coefficient: 0.3}, primary: punch_face, secondary: block_top}``
+in ``interfaces``:
 
 .. code-block:: python
 
    problem.add_variable("contact_pressure")
-   problem.add_boundary_condition("mortar_contact", "block_top", variable="contact_pressure", primary_boundary="punch_face", displacements=["disp_x", "disp_y"], stiffness_scale=1e13)
+   problem.add_boundary_condition("mortar_contact", variable="contact_pressure", primary="punch_face", secondary=["block_top"], displacement=["displacement_x", "displacement_y"], stiffness_scale=1e13)
 """,
 )
 
@@ -902,12 +941,12 @@ two or three dimensions, :math:`N = E A\, \mathbf{t} \cdot \partial
 :math:`\mathrm{N}`, :math:`E` Young's modulus, :math:`A` the area of the bar,
 :math:`\mathbf{t}` the unit tangent of the bar, :math:`\mathbf{u}` the
 displacement and :math:`s` the length along the bar.  One call adds the
-equation of every displacement.  The physics level adds it with
-``formulation="truss"``:
+equation of every displacement.  In the input, ``solid_mechanics`` adds it for
+``formulation: truss``, with ``cross_section: {area: ...}``:
 
 .. code-block:: python
 
-   problem.add_kernel("truss", displacements=["disp_x", "disp_y", "disp_z"], youngs_modulus=2e11, area=1e-4)
+   problem.add_kernel("truss", displacement=["displacement_x", "displacement_y", "displacement_z"], Young_modulus=2e11, area=1e-4)
 """,
 )
 
@@ -919,18 +958,18 @@ dimensions: membrane, Mindlin bending and transverse shear in the axes of
 each facet, with the rotation about the normal tied to the rotation of the
 membrane.  The unknowns are the displacements and the rotations about the
 global axes.  The section is that of ``plate_first_order`` given by its
-material, so a ``youngs_modulus`` that is an expression of the height ``z``
+material, so a ``Young_modulus`` that is an expression of the height ``z``
 gives a graded section, and ``temperature``, ``linear_expansion_coefficient``
 and ``stress_free_temperature`` give a thermal strain.  The second instance
 integrates the transverse shear alone at the centre of the element, which
-removes shear locking.  The physics level adds both with
-``formulation="shell"``:
+removes shear locking.  In the input, ``solid_mechanics`` adds both for
+``formulation: shell``, with its ``thickness``:
 
 .. code-block:: python
 
-   options = dict(displacements=["disp_x", "disp_y", "disp_z"], rotations=["rotation_x", "rotation_y", "rotation_z"], youngs_modulus=4.32e8, poissons_ratio=0.0, thickness=0.25)
+   options = dict(displacement=["displacement_x", "displacement_y", "displacement_z"], rotation=["rotation_x", "rotation_y", "rotation_z"], Young_modulus=4.32e8, Poisson_ratio=0.0, thickness=0.25)
    problem.add_kernel("shell", shear_treatment="exclude", **options)
-   problem.add_kernel("shell", shear_treatment="only", quadrature="midpoint", reduced_integration=True, **options)
+   problem.add_kernel("shell", shear_treatment="only", quadrature="midpoint", integration="reduced", **options)
 """,
 )
 
@@ -940,17 +979,17 @@ _add(
 ``cohesive_zone`` bonds two surfaces of a two-dimensional problem that
 coincide at the start, by a bilinear traction-separation law.  The traction
 rises with the stiffness :math:`K` in :math:`\mathrm{Pa/m}` to the
-``strength``, then softens to zero, so that the work of separation per unit
-area is the ``toughness``.  The damage does not heal, and a closing zone
-keeps its full stiffness.  The surfaces need not match.  The physics level
-adds it with ``solid.add_boundary_condition("cohesive", primary=...,
-secondary=..., strength=..., toughness=...)``, with :math:`K = 50 E/h`, Young's
-modulus :math:`E` and the mean length :math:`h` of the sides of the secondary
-surface:
+``cohesive_strength``, then softens to zero, so that the work of separation
+per unit area is the ``fracture_energy``.  The damage does not heal, and a closing zone
+keeps its full stiffness.  The surfaces need not match.  In the input, a
+cohesive zone interface adds it, such as
+``glue: {cohesive_zone: {cohesive_strength: 3 MPa, fracture_energy: 100 J/m^2}, primary: lower_top, secondary: upper_bottom}``
+in ``interfaces``, with :math:`K = 50 E/h`, Young's modulus :math:`E` and the
+mean length :math:`h` of the sides of the secondary surface:
 
 .. code-block:: python
 
-   problem.add_boundary_condition("cohesive_zone", "upper_bottom", variable="disp_x", primary_boundary="lower_top", displacements=["disp_x", "disp_y"], strength=3e6, toughness=100.0, stiffness=2.5e13)
+   problem.add_boundary_condition("cohesive_zone", variable="displacement_x", primary="lower_top", secondary=["upper_bottom"], displacement=["displacement_x", "displacement_y"], cohesive_strength=3e6, fracture_energy=100.0, cohesive_stiffness=2.5e13)
 """,
 )
 
@@ -959,16 +998,18 @@ _add(
     r"""
 ``phase_field_damage`` is the damage equation of phase-field fracture (AT2),
 :math:`-G_c l \nabla^2 d + (G_c/l + 2H)\, d = 2H`, with the damage :math:`d`,
-0 intact and 1 broken, the fracture toughness :math:`G_c` in
+0 intact and 1 broken, the fracture energy :math:`G_c` in
 :math:`\mathrm{J/m^2}`, the length scale :math:`l` in :math:`\mathrm{m}` and
 the history :math:`H` in :math:`\mathrm{J/m^3}` of the tensile elastic
 energy, which the stress object stores as ``fracture_driving_energy``.  The
-stress object degrades the tensile energy by :math:`(1 - d)^2`.  The physics
-level adds it with ``phase_field_fracture={"toughness": ..., "length": ...}``:
+stress object degrades the tensile energy by :math:`(1 - d)^2`.  In the input,
+``solid_mechanics`` adds it for the properties ``fracture_energy`` and
+``phase_field_length``, such as ``fracture_energy: 2.7 kJ/m^2`` and
+``phase_field_length: 10 mm``:
 
 .. code-block:: python
 
-   problem.add_kernel("phase_field_damage", variable="damage", toughness=2.7e3, length=0.01)
+   problem.add_kernel("phase_field_damage", variable="damage", fracture_energy=2.7e3, phase_field_length=0.01)
 """,
 )
 
@@ -983,15 +1024,15 @@ the temperature :math:`T` in K, the stress-free temperature :math:`T_0` in K
 and the identity :math:`\mathbf{I}`.  The coefficient is the secant (mean)
 coefficient between :math:`T_0` and :math:`T`: a constant, a function, or an
 expression of the temperature, the other fields and the coordinates.  It is
-stored as a property under ``eigenstrain_name``, so that
+stored as a property under ``property_name``, so that
 ``small_strain_stress`` subtracts it from the total strain:
 
 .. code-block:: python
 
-   problem.add_property("thermal_expansion_eigenstrain", temperature="T", linear_expansion_coefficient=1.0e-5, stress_free_temperature=293.15, eigenstrain_name="thermal_strain")
+   problem.add_property("thermal_expansion_eigenstrain", temperature="T", linear_expansion_coefficient=1.0e-5, stress_free_temperature=293.15, property_name="thermal_strain")
 
    # A coefficient that grows with the temperature.
-   problem.add_property("thermal_expansion_eigenstrain", temperature="T", linear_expansion_coefficient="1.0e-5 + 4.0e-9*T", stress_free_temperature=293.15, eigenstrain_name="hot_strain")
+   problem.add_property("thermal_expansion_eigenstrain", temperature="T", linear_expansion_coefficient="1.0e-5 + 4.0e-9*T", stress_free_temperature=293.15, property_name="hot_strain")
 """,
 )
 
@@ -1009,21 +1050,21 @@ equations of every displacement:
 
    for name in ("displacement_x", "displacement_y"):
        problem.add_variable(name)
-   problem.add_property("small_strain_stress", displacements=["displacement_x", "displacement_y"], formulation="plane_stress", youngs_modulus=200.0e9, poissons_ratio=0.3)
-   problem.add_kernel("stress_divergence", displacements=["displacement_x", "displacement_y"])
+   problem.add_property("small_strain_stress", displacement=["displacement_x", "displacement_y"], formulation="plane_stress", Young_modulus=200.0e9, Poisson_ratio=0.3)
+   problem.add_kernel("stress_divergence", displacement=["displacement_x", "displacement_y"])
 
 ``formulation`` selects plane stress, plane strain, axisymmetric
 :math:`(r, z)`, three-dimensional, or ``axisymmetric_1d``, the radial slice of
-a long body with a uniform ``axial_strain`` (generalized plane strain).
+a long body with a uniform ``strain_zz`` (generalized plane strain).
 Young's modulus and Poisson's ratio are numbers, expressions or the
 properties of another property object.  A thermal strain is an eigenstrain of
 ``thermal_expansion_eigenstrain``.  A creep law is an expression of
-``von_mises_stress``, ``temperature``, ``grain_size`` and named constants:
+``von_Mises_stress``, ``temperature``, ``grain_size`` and named constants:
 
 .. code-block:: python
 
-   creep_law = "A * von_mises_stress^n * exp(-Q / temperature)"
-   problem.add_property("small_strain_stress", displacements=["disp_x", "disp_y"], formulation="plane_strain", youngs_modulus=2.0e11, poissons_ratio=0.3, eigenstrain_names=["thermal_strain"], creep_model="parsed", creep_rate=creep_law, creep_constants={"A": 1e-30, "n": 3.0, "Q": 2.0e4}, temperature="T")
+   creep_law = "A * von_Mises_stress^n * exp(-Q / temperature)"
+   problem.add_property("small_strain_stress", displacement=["displacement_x", "displacement_y"], formulation="plane_strain", Young_modulus=2.0e11, Poisson_ratio=0.3, eigenstrain_names=["thermal_strain"], creep_rate=creep_law, constants={"A": 1e-30, "n": 3.0, "Q": 2.0e4}, temperature="T")
 """,
 )
 
@@ -1039,7 +1080,10 @@ fields:
 .. code-block:: python
 
    problem.add_property("parsed", property_name="thermal_conductivity", expression="k0*(1 + b*(temperature - 300))", constants={"k0": 20.0, "b": 1.0e-3})
-   heat = problem.add_physics("heat_conduction")  # reads the property thermal_conductivity
+
+The ``heat_conduction`` physics then reads the property
+``thermal_conductivity``.  In the input, the same conductivity is a formula of
+the property, ``thermal_conductivity: "[20 W/(m*K)]*(1 + [1e-3 1/K]*(temperature - [300 K]))"``.
 
 ``parsed`` is also the counterpart of ``constant`` for a property that varies
 through the body only, as a formula of :math:`x`, :math:`y`, :math:`z` and
@@ -1063,8 +1107,8 @@ swelling that grows with the temperature, zero at 293.15 K:
 
 .. code-block:: python
 
-   problem.add_property("parsed_eigenstrain", eigenstrain_name="swelling", expression="2.0e-5*(temperature - 293.15)", strain_type="volumetric", formulation="plane_strain")
-   problem.add_property("small_strain_stress", displacements=["disp_x", "disp_y"], formulation="plane_strain", youngs_modulus=2.0e11, poissons_ratio=0.3, eigenstrain_names=["swelling"])
+   problem.add_property("parsed_eigenstrain", property_name="swelling", expression="2.0e-5*(temperature - 293.15)", strain_type="volumetric", formulation="plane_strain")
+   problem.add_property("small_strain_stress", displacement=["displacement_x", "displacement_y"], formulation="plane_strain", Young_modulus=2.0e11, Poisson_ratio=0.3, eigenstrain_names=["swelling"])
 
 With ``stress_free_state={"temperature": 293.15}`` the expression is shifted
 so that it vanishes in that state, which avoids repeating the reference
@@ -1092,17 +1136,17 @@ _add(
     """
 ``finite_strain_stress`` is the stress at large strain, for equations written
 on the undeformed mesh.  It provides the first Piola-Kirchhoff stress
-``first_piola_kirchhoff_stress``, which ``stress_divergence`` reads with
+``first_Piola_Kirchhoff_stress``, which ``stress_divergence`` reads with
 ``stress_property``.  Its material laws are those of
 ``small_strain_stress``, creep included, carried to finite rotation, or a
-hyperelastic law: ``neo-Hookean``, ``Saint_Venant_Kirchhoff``, or
-``strain_energy`` with the energy as an expression.  A neo-Hookean solid in
+hyperelastic law given by ``strain_energy``: ``neo-Hookean``,
+``Saint_Venant_Kirchhoff`` or the energy as an expression.  A neo-Hookean solid in
 plane strain:
 
 .. code-block:: python
 
-   problem.add_property("finite_strain_stress", displacements=["disp_x", "disp_y"], formulation="plane_strain", youngs_modulus=1.0e6, poissons_ratio=0.45, stress_update="neo-Hookean")
-   problem.add_kernel("stress_divergence", displacements=["disp_x", "disp_y"], stress_property="first_piola_kirchhoff_stress")
+   problem.add_property("finite_strain_stress", displacement=["displacement_x", "displacement_y"], formulation="plane_strain", Young_modulus=1.0e6, Poisson_ratio=0.45, strain_energy="neo-Hookean")
+   problem.add_kernel("stress_divergence", displacement=["displacement_x", "displacement_y"], stress_property="first_Piola_Kirchhoff_stress")
 
 A plate in plane stress with an energy of your own, whose stretch of the
 thickness the code finds at each point:
@@ -1110,7 +1154,30 @@ thickness the code finds at each point:
 .. code-block:: python
 
    energy = "shear_modulus/2*(I_C - 3) - shear_modulus*log(J) + first_Lame_parameter/4*(J^2 - 1 - 2*log(J))"
-   problem.add_property("finite_strain_stress", displacements=["disp_x", "disp_y"], formulation="plane_stress", youngs_modulus=1.0e6, poissons_ratio=0.45, stress_update="strain_energy", strain_energy=energy)
+   problem.add_property("finite_strain_stress", displacement=["displacement_x", "displacement_y"], formulation="plane_stress", Young_modulus=1.0e6, Poisson_ratio=0.45, strain_energy=energy)
+""",
+)
+
+_add(
+    "table",
+    """
+``table`` gives a scalar property by its values at the rows of one argument,
+linear between them, such as a Young modulus that falls with the temperature:
+
+.. code-block:: python
+
+   problem.add_property("table", property_name="Young_modulus", argument="temperature", argument_values=[300.0, 600.0], values=[96.0e9, 83.0e9])
+
+In the input, a table of a property lowers onto this object (see
+:ref:`input-tables`):
+
+.. code-block:: yaml
+
+   properties:
+     Young_modulus:
+       table:
+         temperature: {unit: K, values: [300, 600]}
+         Young_modulus: {unit: GPa, values: [96, 83]}
 """,
 )
 
@@ -1141,36 +1208,84 @@ coordinates of its nodes:
 
 .. code-block:: python
 
-   solid = problem.add_physics("solid_mechanics", formulation="plane_stress", youngs_modulus=200.0e9, poissons_ratio=0.3)
-   solid.add_boundary_condition("symmetry", boundary="left")
-   solid.add_boundary_condition("symmetry", boundary="bottom")
+   # One condition per plane, each normal to a coordinate axis.
+   for side in ("left", "bottom"):
+       problem.add_boundary_condition("symmetry", side, variable=["displacement_x", "displacement_y"])
+
+In the input, the word ``symmetry`` takes the place of the conditions of a
+boundary, and each physics applies its own condition there:
+
+.. code-block:: yaml
+
+   boundary_conditions:
+     left: symmetry
+     bottom: symmetry
 """,
 )
 
 _add(
     "heat_conduction",
     r"""
-A bus bar with internal heat generation, fixed temperatures on two sides and
-convection on the top.  A boundary condition is written as text.  The
-temperature on the left side prescribes its value, and ``heat_flux``, the
-heat flux :math:`\mathbf{n} \cdot \mathbf{q}` that leaves the body along the
-outward unit normal :math:`\mathbf{n}`, prescribes the flux:
+The bus bar of Example 5.4.3 of [Reddy2024]_ generates
+:math:`1\,\mathrm{MW/m^3}`, has its left and right sides held at
+:math:`40` and :math:`10\,^\circ\mathrm{C}`, and loses heat by convection
+through its top side (``examples/bus_bar.py``).  In Python, the input reads:
 
 .. code-block:: python
 
-   heat = problem.add_physics("heat_conduction", thermal_conductivity=20.0, heat_source=1.0e6)
-   heat.add_boundary_condition("temperature = 40", boundary="left")
-   heat.add_boundary_condition("temperature = 10", boundary="right")
-   heat.add_boundary_condition("heat_flux = 75*temperature", boundary="top")
+   import dualmesh
 
-A heater is a negative ``heat_flux``, heat that enters.  Grey-body radiation
-with the emissivity 0.8 to surroundings at 293 K is
-``"heat_flux = 5.670374419e-8*0.8*(temperature^4 - 293^4)"``, with the
-Stefan-Boltzmann constant :math:`\sigma = 5.670374419 \times 10^{-8}\,
-\mathrm{W/(m^2\,K^4)}`.  A transient problem
-gives ``density`` and ``specific_heat``, and a conductivity that differs
-between blocks comes from the property objects when ``thermal_conductivity``
-is not given.
+   bar = dualmesh.Problem(
+       {"mesh": {"rectangle": {"size": ["0.1 m", "0.05 m"], "cells": [10, 5]}}, "method": "DMCDM"}
+   )
+   bar.physics("heat_conduction")
+   bar.properties(thermal_conductivity="20 W/(m*K)", volumetric_heat_source="1 MW/m^3")
+   bar.boundary_conditions("left", temperature="40 degC")
+   bar.boundary_conditions("right", temperature="10 degC")
+   bar.boundary_conditions(
+       "top",
+       convection={"heat_transfer_coefficient": "75 W/(m^2*K)", "ambient_temperature": "0 degC"},
+   )
+   bar.postprocessors("temperature_bottom", value="temperature", point=["0.05 m", "0 m"])
+   solution = bar.solve()
+
+In a case file it reads:
+
+.. code-block:: yaml
+
+   mesh:
+     rectangle: {size: [0.1 m, 0.05 m], cells: [10, 5]}
+   method: DMCDM
+   physics:
+     heat_conduction: {}
+   properties:
+     thermal_conductivity: 20 W/(m*K)
+     volumetric_heat_source: 1 MW/m^3
+   boundary_conditions:
+     left: {temperature: 40 degC}
+     right: {temperature: 10 degC}
+     top:
+       convection: {heat_transfer_coefficient: 75 W/(m^2*K), ambient_temperature: 0 degC}
+   postprocessors:
+     temperature_bottom: {value: temperature, point: [0.05 m, 0 m]}
+
+The temperature at the middle of the bottom edge is
+:math:`83.142\,^\circ\mathrm{C}`, the value of the book.  The key
+``heat_flux`` of a boundary prescribes the outward heat flux
+:math:`\mathbf{n} \cdot \mathbf{q}` in :math:`\mathrm{W/m^2}`, with
+:math:`\mathbf{q}` the heat flux and :math:`\mathbf{n}` the outward unit
+normal, so a heater is a negative ``heat_flux``.  The key ``radiation`` takes
+``emissivity`` and ``ambient_temperature``, as in
+``radiation: {emissivity: 0.8, ambient_temperature: 293 K}``.  A transient run
+takes ``density``, ``specific_heat_capacity`` and an initial ``temperature``,
+and a conductivity that differs between blocks is a mapping of the blocks to
+values (see :ref:`input-properties`).
+
+At the developer layer,
+``problem.add_physics("heat_conduction", thermal_conductivity=20.0)`` adds the
+physics with the parameters of the tables above, and its
+``add_boundary_condition`` takes a condition as text, such as
+``"temperature = 313.15"``.
 """,
 )
 
@@ -1257,49 +1372,69 @@ equations.  A nonlinear diffusion term:
 _add(
     "solid_mechanics",
     r"""
-A three-dimensional wrench held at its jaws and loaded at its grip by a
-force of 150 N (``examples/wrench``):
+A steel wrench held at its jaws and pulled at its grip by a hand force of
+:math:`150\,\mathrm{N}`, spread as a traction of :math:`250\,\mathrm{kPa}`
+over the :math:`600\,\mathrm{mm^2}` of the grip (``examples/wrench``), on a
+mesh file in m:
 
 .. code-block:: python
 
-   solid = problem.add_physics("solid_mechanics", youngs_modulus=200.0e9, poissons_ratio=0.3)
-   solid.add_boundary_condition("fixed", boundary="jaws")
-   solid.add_boundary_condition("total_force = [0, -150, 0]", boundary="grip")
+   import dualmesh
 
-Its variables are ``disp_x``, ``disp_y`` and ``disp_z``, or ``disp_r`` and
-``disp_z`` in axisymmetric coordinates.  A boundary condition is written as
-text.  A displacement on the left side prescribes its value
-(``"disp_x = 0"``), ``traction`` prescribes the traction
-:math:`\boldsymbol{\sigma} \mathbf{n}` per unit area, with the Cauchy stress
-:math:`\boldsymbol{\sigma}` and the outward unit normal :math:`\mathbf{n}`
-(``"traction = [0, -1e6, 0]"``), ``total_force`` prescribes the force spread
-over the boundary, and ``pressure`` prescribes a pressure :math:`p`, the
-traction :math:`-p \mathbf{n}`.  The words ``"fixed"`` and ``"symmetry"``
-need no data.  A two-dimensional problem gives
-``formulation="plane_stress"`` or ``formulation="plane_strain"``.
+   tool = dualmesh.Problem({"mesh": {"file": "wrench.msh", "length_unit": "m"}})
+   tool.physics("solid_mechanics")
+   tool.properties(Young_modulus="200 GPa", Poisson_ratio=0.3)
+   tool.boundary_conditions("jaws", displacement=["0 m", "0 m", "0 m"])
+   tool.boundary_conditions("grip", traction=["0 Pa", "-250 kPa", "0 Pa"])
+   tool.postprocessors("reaction", flow="traction_y", boundary="jaws")
+   solution = tool.solve()
+
+The mesh of three dimensions sets the formulation ``three_dimensional``, and
+the fields are ``displacement``, with ``displacement_x``, ``displacement_y``
+and ``displacement_z``.  A plane mesh takes ``formulation: plane_stress`` or
+``formulation: plane_strain``.  A boundary takes ``traction``, the traction
+:math:`\boldsymbol{\sigma} \mathbf{n}` in Pa, with the Cauchy stress
+:math:`\boldsymbol{\sigma}` and the outward unit normal :math:`\mathbf{n}`,
+``total_force`` in N, spread over the boundary, ``surface_pressure`` in Pa,
+``fixed: true``, or the word ``symmetry`` (see
+:ref:`input-boundary-conditions`).
 
 The structural formulations reduce a thin body to its mid-surface or its
-axis.  A steel plate 10 mm thick under a uniform pressure, simply supported,
-and a Timoshenko beam, each on a problem of its own:
+axis, and take their loads in the section ``loads``.  A cantilever
+Timoshenko beam of length :math:`2\,\mathrm{m}` under a line load:
 
-.. code-block:: python
+.. code-block:: yaml
 
-   plate = plate_problem.add_physics("solid_mechanics", formulation="plate", youngs_modulus=2.0e11, poissons_ratio=0.3, thickness=0.01, transverse_load=1.0e3)
-   plate.add_boundary_condition(["disp_x = 0", "disp_y = 0", "disp_z = 0"], boundary=["left", "right", "bottom", "top"])
+   mesh:
+     segment: {length: 2 m, cells: 64}
+   physics:
+     solid_mechanics:
+       formulation: beam
+       theory: Timoshenko
+       cross_section: {width: 0.1 m, height: 0.2 m}
+   properties:
+     Young_modulus: 200 GPa
+     Poisson_ratio: 0.3
+   boundary_conditions:
+     left: {fixed: true}
+   loads:
+     line_load: 10 kN/m
+   postprocessors:
+     tip: {value: displacement_z, point: [2 m]}
 
-   beam = beam_problem.add_physics("solid_mechanics", formulation="beam", theory="Timoshenko", youngs_modulus=2.0e11, poissons_ratio=0.3, cross_section={"area": 1.0e-3, "second_moment": 2.0e-6, "shear_correction": 5.0 / 6.0}, transverse_load=-1.0e3)
-   beam.add_boundary_condition("fixed", boundary="left")
+A beam has the fields ``displacement``, with ``displacement_x`` and
+``displacement_z``, and ``bending_moment``, or ``section_rotation_x`` with
+``beam_formulation: displacement``.  A plate has ``displacement``, with three
+components, and ``section_rotation``.  A circular plate has
+``displacement_r``, ``displacement_z`` and ``section_rotation_r`` (first-order
+theory) or ``radial_bending_moment`` (classical theory).  The section follows
+from the material at every point, by integration of its law through the
+thickness, so a graded ``Young_modulus`` is a formula of ``z``, the height
+above the mid-surface, such as ``"[200 GPa]*(1 + 0.5*z/[0.01 m])"``.
 
-A plate has the variables ``disp_x``, ``disp_y``, ``disp_z`` (the
-deflection), ``phi_x`` and ``phi_y``.  A beam has ``disp_x``, ``disp_z`` and
-``bending_moment``, or ``phi`` with ``beam_formulation="displacement"``.  A
-circular plate has ``disp_r``, ``disp_z`` and ``phi`` or ``bending_moment``.
-The section follows from the material at every point, by integration of its
-law through the thickness.  So a graded modulus is an expression of ``z``,
-the height above the mid-surface (``youngs_modulus="2e11*(1 + 0.5*z/0.01)"``),
-and ``thermal_expansion`` gives the thermal force and moment of the section.
-A laminated section is given by its section stiffnesses instead.  The stress
-at a height comes from the same law:
+At the developer layer, the physics object that
+:meth:`dualmesh.engine.Problem.add_physics` returns gives the stress of a
+structure at a height through its section:
 
 .. code-block:: python
 
@@ -1311,45 +1446,114 @@ at a height comes from the same law:
 _add(
     "fluid_dynamics",
     r"""
-The lid-driven cavity on the unit square at the Reynolds number :math:`Re = \rho U L / \mu =
-1000`, with the density :math:`\rho`, the lid speed :math:`U`, the cavity size
-:math:`L` and the dynamic viscosity :math:`\mu`.  The solve ramps the speed of
-the lid up from rest when Newton's method needs it:
+The lid-driven cavity on a square of side :math:`L = 1\,\mathrm{m}` at the
+Reynolds number :math:`Re = \rho U L / \mu = 1000`, with the density
+:math:`\rho = 1000\,\mathrm{kg/m^3}`, the lid speed
+:math:`U = 1\,\mathrm{m/s}` and the dynamic viscosity
+:math:`\mu = 1\,\mathrm{Pa\,s}`.  The walls come after the lid, so that the
+two top corners take the velocity of the walls:
 
 .. code-block:: python
 
-   flow = problem.add_physics("fluid_dynamics", dynamic_viscosity=1.0, density=1000.0)
-   flow.add_boundary_condition(["velocity_x = 0", "velocity_y = 0"], boundary=["left", "right", "bottom"])
-   flow.add_boundary_condition(["velocity_x = 1", "velocity_y = 0"], boundary="top")
-   problem.solve()
+   import dualmesh
+
+   cavity = dualmesh.Problem({"mesh": {"rectangle": {"size": ["1 m", "1 m"], "cells": [32, 32]}}})
+   cavity.physics("fluid_dynamics")
+   cavity.properties(density="1000 kg/m^3", dynamic_viscosity="1 Pa*s")
+   cavity.boundary_conditions("top", velocity=["1 m/s", "0 m/s"])
+   for wall in ("left", "right", "bottom"):
+       cavity.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+   cavity.postprocessors(
+       "centreline", value="velocity_x", line={"from": ["0.5 m", "0 m"], "to": ["0.5 m", "1 m"], "count": 101}
+   )
+   cavity.output(file="cavity", fields=["velocity", "pressure"])
+   solution = cavity.solve()
+
+In a case file it reads:
+
+.. code-block:: yaml
+
+   mesh:
+     rectangle: {size: [1 m, 1 m], cells: [32, 32]}
+   physics:
+     fluid_dynamics: {}
+   properties:
+     density: 1000 kg/m^3
+     dynamic_viscosity: 1 Pa*s
+   boundary_conditions:
+     top: {velocity: [1 m/s, 0 m/s]}
+     left: {velocity: [0 m/s, 0 m/s]}
+     right: {velocity: [0 m/s, 0 m/s]}
+     bottom: {velocity: [0 m/s, 0 m/s]}
+   postprocessors:
+     centreline: {value: velocity_x, line: {from: [0.5 m, 0 m], to: [0.5 m, 1 m], count: 101}}
+   output:
+     file: cavity
+     fields: [velocity, pressure]
+
+The flow takes the formulation ``equal_order`` on the linear cells of a
+generated mesh, and so the method DMCDM.  The solve ramps the speed of the lid
+up from rest when Newton's method needs it.  An enclosed flow has its pressure
+up to a constant, which the solve fixes by a mean of zero.
 """,
 )
 
 _add(
     "thermal_expansion",
-    """
-The thermal stress of a body heated by conduction:
+    r"""
+A problem with ``heat_conduction`` and ``solid_mechanics`` takes this coupling
+when its properties hold ``linear_expansion_coefficient`` and
+``stress_free_temperature``.  A steel plate heated inside, held at
+:math:`300\,\mathrm{K}` and clamped on its left side, and cooled by air on its
+top side:
 
-.. code-block:: python
+.. literalinclude:: ../../examples/heated_plate.yaml
+   :language: yaml
 
-   heat = problem.add_physics("heat_conduction", thermal_conductivity=50.0)
-   solid = problem.add_physics("solid_mechanics", formulation="plane_strain", youngs_modulus=200.0e9, poissons_ratio=0.3)
-   problem.add_coupling("thermal_expansion", heat_conduction=heat, solid_mechanics=solid, linear_expansion_coefficient=1.2e-5, stress_free_temperature=293.15)
+In Python, ``dualmesh.Problem("examples/heated_plate.yaml").solve()`` reads
+and solves the case file.  The thermal strain is
+:math:`\alpha(T)\,(T - T_0)` in every direction, with :math:`\alpha` the
+secant linear expansion coefficient in :math:`\mathrm{1/K}`, :math:`T` the
+temperature in K and :math:`T_0` the stress-free temperature in K.
 """,
 )
 
 _add(
     "nonisothermal_flow",
-    """
-Natural convection in a square cavity in the non-dimensional form of
-[DeVahlDavis1983]_, at a Rayleigh number of 1e5 and a Prandtl number of
-0.71, as in ``tests/python/test_multiphysics.py``:
+    r"""
+A problem with ``fluid_dynamics`` and ``heat_conduction`` takes this coupling,
+so the flow carries the heat.  With the section ``gravity`` and the properties
+``volumetric_expansion_coefficient`` and ``reference_temperature``, it also
+takes the Boussinesq buoyancy.  Air in a square cavity of side
+:math:`0.1\,\mathrm{m}`, whose left wall is :math:`0.1\,\mathrm{K}` warmer
+than its right wall:
 
 .. code-block:: python
 
-   flow = problem.add_physics("fluid_dynamics", dynamic_viscosity=0.71, density=1.0, formulation="penalty", penalty_parameter=1.0e7)
-   heat = problem.add_physics("heat_conduction", thermal_conductivity=1.0, density=1.0, specific_heat=1.0)
-   problem.add_coupling("nonisothermal_flow", heat_conduction=heat, fluid_dynamics=flow, gravity=[0.0, -1.0], volumetric_expansion_coefficient=1.0e5 * 0.71)
+   import dualmesh
+
+   air = dualmesh.Problem({"mesh": {"rectangle": {"size": ["0.1 m", "0.1 m"], "cells": [32, 32]}}})
+   air.physics("fluid_dynamics")
+   air.physics("heat_conduction")
+   air.properties(
+       thermal_conductivity="0.0263 W/(m*K)",
+       density="1.177 kg/m^3",
+       specific_heat_capacity="1007 J/(kg*K)",
+       dynamic_viscosity="1.854e-5 Pa*s",
+       volumetric_expansion_coefficient="0.003333 1/K",
+       reference_temperature="300 K",
+   )
+   air.gravity(["0 m/s^2", "-9.81 m/s^2"])
+   for wall in ("left", "right", "bottom", "top"):
+       air.boundary_conditions(wall, velocity=["0 m/s", "0 m/s"])
+   air.boundary_conditions("left", temperature="300.05 K")
+   air.boundary_conditions("right", temperature="299.95 K")
+   air.postprocessors("heat_in", flow="heat_flux", boundary="left")
+   solution = air.solve()
+
+The example ``examples/natural_convection`` solves the benchmark of
+[DeVahlDavis1983]_ in the same way, on a mesh file whose cells cluster at the
+walls.
 """,
 )
 

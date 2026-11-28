@@ -38,7 +38,7 @@ def _base_parameters(
     name=None,
     block=(),
     quadrature="automatic",
-    reduced_integration=False,
+    integration="full",
     boundary=None,
     type_name="PythonObject",
 ):
@@ -47,12 +47,12 @@ def _base_parameters(
         params.set("variable", variable)
     if boundary is not None:
         params.set("boundary", [boundary] if isinstance(boundary, str) else list(boundary))
-    # A nodal condition has no integral, so it takes no block, quadrature or reduced integration.
+    # A nodal condition has no integral, so it takes no block, quadrature or integration.
     if params.has("block"):
         params.set("block", [block] if isinstance(block, str) else list(block))
     if params.has("quadrature"):
         params.set("quadrature", quadrature)
-        params.set("reduced_integration", bool(reduced_integration))
+        params.set("integration", integration)
     params.set("_name", name or f"{type_name}_{next(_counter)}")
     params.set("_type", type_name)
     return params
@@ -75,7 +75,7 @@ class PythonKernel(_core.Kernel, _PythonObjectMixin):
         name: str | None = None,
         block=(),
         quadrature: str = "automatic",
-        reduced_integration: bool = False,
+        integration: str = "full",
         **parameters,
     ):
         params = _base_parameters(
@@ -84,7 +84,7 @@ class PythonKernel(_core.Kernel, _PythonObjectMixin):
             name=name,
             block=block,
             quadrature=quadrature,
-            reduced_integration=reduced_integration,
+            integration=integration,
             type_name=type(self).__name__,
         )
         _core.Kernel.__init__(self, params)
@@ -125,7 +125,7 @@ class PythonBoundaryCondition(_core.IntegratedBC, _PythonObjectMixin):
         name: str | None = None,
         block=(),
         quadrature: str = "automatic",
-        reduced_integration: bool = False,
+        integration: str = "full",
         **parameters,
     ):
         params = _base_parameters(
@@ -135,7 +135,7 @@ class PythonBoundaryCondition(_core.IntegratedBC, _PythonObjectMixin):
             name=name,
             block=block,
             quadrature=quadrature,
-            reduced_integration=reduced_integration,
+            integration=integration,
             type_name=type(self).__name__,
         )
         _core.IntegratedBC.__init__(self, params)

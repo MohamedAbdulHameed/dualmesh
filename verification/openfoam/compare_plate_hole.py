@@ -31,8 +31,8 @@ import numpy
 
 hole_radius = 0.5
 applied_stress = 1.0e4
-youngs_modulus = 2.0e11
-poissons_ratio = 0.3
+Young_modulus = 2.0e11
+Poisson_ratio = 0.3
 
 
 def read_openfoam_mesh(vtu_path: Path) -> dualmesh.Mesh:
@@ -86,15 +86,15 @@ def read_openfoam_mesh(vtu_path: Path) -> dualmesh.Mesh:
 
 
 def solve_with_dualmesh(mesh, method: str = "dmcdm"):
-    problem = dualmesh.Problem(mesh, method=method)
+    problem = dualmesh.engine.Problem(mesh, method=method)
     solid = problem.add_physics(
         "solid_mechanics",
-        youngs_modulus=youngs_modulus,
-        poissons_ratio=poissons_ratio,
+        Young_modulus=Young_modulus,
+        Poisson_ratio=Poisson_ratio,
         formulation="plane_stress",
     )
-    solid.add_boundary_condition("disp_x = 0", boundary="left")
-    solid.add_boundary_condition("disp_y = 0", boundary="down")
+    solid.add_boundary_condition("displacement_x = 0", boundary="left")
+    solid.add_boundary_condition("displacement_y = 0", boundary="down")
     solid.add_boundary_condition("traction = [sigma, 0]", boundary="right", sigma=applied_stress)
     problem.solve()
     return problem
