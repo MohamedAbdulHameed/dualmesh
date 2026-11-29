@@ -48,12 +48,10 @@ def temperature_difference(Rayleigh_number: float) -> float:
 
 def cavity(Rayleigh_number: float, method: str | None = None):
     half = temperature_difference(Rayleigh_number) / 2.0
-    air = dualmesh.Problem(
-        {
-            "mesh": {"file": str(Path(__file__).with_name("cavity.msh")), "length_unit": "mm"},
-            "method": method,
-        }
-    )
+    tree = {"mesh": {"file": str(Path(__file__).with_name("cavity.msh")), "length_unit": "mm"}}
+    if method is not None:
+        tree["method"] = method
+    air = dualmesh.Problem(tree)
     air.physics("fluid_dynamics")
     air.physics("heat_conduction")
     air.properties(

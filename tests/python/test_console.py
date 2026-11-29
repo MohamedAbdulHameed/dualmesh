@@ -169,7 +169,11 @@ def test_a_transient_run_refuses_an_unread_option_after_its_first_step():
     mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 1, 4, 4)
     problem = dualmesh.engine.Problem(mesh)
     heat = problem.add_physics(
-        "heat_conduction", thermal_conductivity=1.0, density=1.0, specific_heat_capacity=1.0
+        "heat_conduction",
+        thermal_conductivity=1.0,
+        density=1.0,
+        specific_heat_capacity=1.0,
+        initial_condition=0.0,
     )
     heat.add_boundary_condition("temperature = 0", boundary="left")
     with pytest.raises(InputError, match=r"^PETSc_options: no solver read -pc_typo"):

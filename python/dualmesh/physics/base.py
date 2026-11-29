@@ -302,6 +302,13 @@ class Physics:
     def _initial_condition(self, variable: str):
         return None
 
+    def _start_steady(self, problem) -> None:
+        """Set the start of Newton's method of a steady solve, where the physics takes it from
+        its conditions (heat_conduction without initial_condition)."""
+
+    def _check_transient_start(self, problem) -> None:
+        """Refuse a transient run that has no initial state of the variables of the physics."""
+
     def _initial_velocity(self, variable: str):
         """The initial velocity of a variable of a second-order equation (None: at rest)."""
         return None

@@ -449,6 +449,10 @@ class Problem:
         # The input that a full report shows in place of the objects: the text of the input tree
         # of dualmesh.Problem, which builds this problem (console.input_report), or None.
         self._input_report: str | None = None
+        # The variables whose values the user set, and whether the problem has solved once: a
+        # physics then keeps that state as the start of the next solve (Physics._start_steady).
+        self._set_by_user: set = set()
+        self._solved_once = False
         self.coordinate_system = coordinate_system
 
     @property
@@ -853,11 +857,14 @@ class Problem:
         level = report_level(report, "Problem.solve")
         output = self._check_output(output, steady=True)
         self._build_physics()
+        for physics in self._physics.values():
+            physics._start_steady(self)
         self._report_start(level, "steady solve")
         start = time.perf_counter()
         options["_progress"] = level == "full"
         self._collective_point()
         result = SolveResult(self._parallel.solve_steady(_solver_options(**options)))
+        self._solved_once = True
         self._steady_solution = bool(result.converged)
         if self._postprocessors.postprocessors:
             self._postprocessors.evaluate(self, self.time)
@@ -1335,6 +1342,9 @@ class Problem:
         )
         start_time = transient.start_time
         self._build_physics()
+        if restart_file is None:
+            for physics in self._physics.values():
+                physics._check_transient_start(self)
         self._set_time_scheme(transient, time_scheme, spectral_radius, start_time)
         level = report_level(report, "Problem.solve_transient")
         output = self._check_output(output, steady=False)
@@ -1363,6 +1373,7 @@ class Problem:
             result = SolveResult(
                 self._parallel.solve_transient(transient, _solver_options(**options))
             )
+            self._solved_once = True
         finally:
             self._problem.set_output_callback(None)
             self._problem.set_checkpoint_callback(None)
@@ -1546,6 +1557,7 @@ class Problem:
 
     def set_values(self, variable: str, values) -> None:
         self._problem.set_values(variable, list(numpy.asarray(values, dtype=float).ravel()))
+        self._set_by_user.add(variable)
 
     def set_element_field(self, name: str, values) -> None:
         """Set a named field with one value per element, which the property objects read

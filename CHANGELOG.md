@@ -450,6 +450,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **The engine's heat_conduction has no default initial temperature.** Without
+  `initial_condition`, a steady solve starts Newton's method from the mean of
+  the constant temperatures that the conditions prescribe, and from 0 K when
+  they prescribe none, as the input does. A transient run without
+  `initial_condition`, set values or an earlier solve raises an `InputError`.
+  The start was 293.15 K before.
 - **One format for the terminal output.** Every report is a run of titled
   sections: a header with the method, the unknowns, the mesh and the
   processes and threads of the run, the summary of the solve with the wall

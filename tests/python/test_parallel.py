@@ -542,6 +542,7 @@ def test_a_distributed_error_controlled_transient_reproduces_the_serial_answer()
             density=1.0,
             specific_heat_capacity=1.0,
             volumetric_heat_source=1.0,
+            initial_condition=0.0,
         )
         heat.add_boundary_condition("temperature = 0", boundary=["left", "right"])
         problem.solve_transient(

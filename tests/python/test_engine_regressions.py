@@ -17,6 +17,11 @@ Newton's test on an equation whose exact solution is zero.
   that vanish.  The thermal moment and the membrane-bending coupling of its section are sums
   through the thickness whose terms cancel, so these equations hold round-off alone.  The sizes
   of those terms set the round-off level at which Newton's test accepts them.
+* A heat conduction without an initial temperature starts the Newton's method of a steady solve
+  from the mean of the constant temperatures of its conditions, as the input does.  A
+  conductivity that vanishes at 0 K gives a zero Jacobian at a start of 0 K, so the solve
+  converges only from a start among the temperatures of the problem.  A transient run has no
+  such start, so it refuses to run without an initial temperature.
 """
 
 from __future__ import annotations
@@ -228,3 +233,37 @@ def test_a_threaded_solve_repeats_its_bits_when_the_threads_change_between():
     assert first[0] == again[0]
     assert numpy.array_equal(first[1], again[1])
     assert first[2] == again[2]
+
+
+def _graded_bar(**storage) -> dualmesh.engine.Problem:
+    """A bar 1 m long held at 300 K and 500 K at its ends, of conductivity k = a T with
+    a = 1e-3 W/(m K^2). The heat flux -a T T' is uniform, so T^2 is linear in x."""
+    mesh = dualmesh.generate_rectangle_mesh(0, 1, 0, 0.1, 20, 2)
+    problem = dualmesh.engine.Problem(mesh)
+    heat = problem.add_physics(
+        "heat_conduction", thermal_conductivity="1e-3*temperature", **storage
+    )
+    heat.add_boundary_condition("temperature = 300", boundary="left")
+    heat.add_boundary_condition("temperature = 500", boundary="right")
+    return problem
+
+
+def test_a_steady_heat_solve_starts_among_the_temperatures_of_its_conditions():
+    """The start is 400 K, the mean of 300 K and 500 K, where the Jacobian of k = a T is regular,
+    and the solve reaches T = sqrt(300^2 + (500^2 - 300^2) x)."""
+    problem = _graded_bar()
+    assert problem.solve(report="none").converged
+    x = problem.node_coordinates()[:, 0]
+    exact = numpy.sqrt(300.0**2 + (500.0**2 - 300.0**2) * x)
+    assert problem.values("temperature") == pytest.approx(exact, rel=1e-3)
+
+
+def test_a_transient_heat_run_needs_its_initial_temperature():
+    """A transient run refuses to start without an initial temperature, and runs from the values
+    that the user sets."""
+    problem = _graded_bar(density=1.0, specific_heat_capacity=1.0)
+    run = {"end_time": 1.0, "time_step": 1.0, "step_control": {"by": "fixed"}, "report": "none"}
+    with pytest.raises(dualmesh.InputError, match=r"^heat_conduction: a transient run starts from"):
+        problem.solve_transient(**run)
+    problem.set_values("temperature", numpy.full(problem.values("temperature").size, 400.0))
+    assert problem.solve_transient(**run).converged

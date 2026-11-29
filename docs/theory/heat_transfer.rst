@@ -96,8 +96,11 @@ The ``heat_conduction`` physics adds the storage term when you give both
 ``density`` and ``specific_heat_capacity``, and it refuses one without the other.  A
 transient solve needs them.  When you leave ``thermal_conductivity`` out, the
 physics reads the property ``thermal_conductivity`` of the property objects of
-the problem.  The initial temperature, also the start of Newton's method in a
-steady solve, defaults to :math:`293.15\ \mathrm{K}`.  In the input, the
+the problem.  Without ``initial_condition``, a steady solve starts Newton's
+method from the mean of the constant temperatures that the conditions prescribe,
+on boundaries, at points and as ambient temperatures, and from
+:math:`0\ \mathrm{K}` when they prescribe none.  A transient solve needs
+``initial_condition``.  In the input, the
 ``heat_conduction`` physics reads the properties ``thermal_conductivity`` and
 ``volumetric_heat_source``, and also ``density`` and ``specific_heat_capacity``
 when the problem is transient or has a flow.

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import ClassVar
@@ -69,10 +70,10 @@ class HeatConduction(Physics):
         None,
         description="How the heat that a flow carries is discretised, with a nonisothermal_flow coupling: SUPG (streamline upwind Petrov-Galerkin, with either method), central (no stabilisation, which oscillates where convection dominates on a coarse mesh), or a face flux of the dual mesh control domain method (DMCDM): upwind (bounded, first order), linear_upwind (second order, not bounded) or limited (the upstream face value blended towards the central one by the van Albada limiter, bounded and second order). Default SUPG: it removes the oscillations of central where convection dominates, and it adds diffusion along the streamlines only. On a mesh that resolves the boundary layers, central has no stabilisation error.",
     )
-    initial_condition: float | str = parameter(
-        293.15,
+    initial_condition: float | str | None = parameter(
+        None,
         unit="K",
-        description="Initial temperature: a number in SI units, the name of a function, or a formula of the position, such as '300 + 10*x', and the starting point of Newton's method in a steady solve. Default 293.15 K, room temperature, which is close to the state of most problems.",
+        description="Initial temperature: a number in SI units, the name of a function, or a formula of the position, such as '300 + 10*x', and the starting point of Newton's method in a steady solve. Default none: a steady solve starts from the mean of the constant temperatures that the conditions prescribe, and from 0 K when they prescribe none, and a transient run needs it, since no value suits every problem.",
     )
     block: Sequence[str] = parameter(
         (),
@@ -104,6 +105,32 @@ class HeatConduction(Physics):
 
     def _initial_condition(self, variable: str):
         return self.initial_condition
+
+    def _start_steady(self, problem) -> None:
+        """Without an initial_condition, Newton's method starts from the mean of the constant
+        temperatures that the conditions prescribe, among the temperatures of the problem, and
+        from 0 K when they prescribe none, as the input does. A start that the user set, or the
+        state of an earlier solve, is kept."""
+        variable = self.variable_names()[0]
+        if self.initial_condition is not None or problem._solved_once:
+            return
+        if variable in problem._set_by_user:
+            return
+        values = _constant_temperatures(problem, variable)
+        start = sum(values) / len(values) if values else 0.0
+        problem._problem.set_values(variable, [start] * len(problem.values(variable)))
+
+    def _check_transient_start(self, problem) -> None:
+        variable = self.variable_names()[0]
+        if self.initial_condition is not None or problem._solved_once:
+            return
+        if variable in problem._set_by_user:
+            return
+        raise InputError(
+            f"{label(self.type_name, self.name)}: a transient run starts from the initial "
+            "temperature, and no value suits every problem: give initial_condition, set the "
+            "values of the temperature, or start from a steady solve."
+        )
 
     def _build(self, problem) -> None:
         T, restrict = self.temperature, self._restriction()
@@ -150,3 +177,28 @@ class HeatConduction(Physics):
             )
 
         return {self.temperature: ([k * g for g in sympy_gradient(T)], source)}
+
+
+def _constant_temperatures(problem, variable: str) -> list:
+    """The constant temperatures that the conditions of the problem give the variable: the
+    values held on boundaries and at points, and the ambient values of the transfer conditions
+    that have a transfer coefficient. A value that is a function or a formula gives none."""
+    core = problem._problem
+    temperatures = []
+    for name in core.object_names():
+        obj = core.object(name)
+        if obj.type not in ("Dirichlet", "point_Dirichlet", "Robin"):
+            continue
+        rows = {row["name"]: row for row in obj.parameter_rows()}
+        if rows.get("variable", {}).get("value") != variable:
+            continue
+        if obj.type == "Robin":
+            if rows["transfer_coefficient"]["is_default"]:
+                continue
+            text = rows["ambient_value"]["value"]
+        else:
+            text = rows["value"]["value"]
+        # A formula is written in parentheses, as (300.0).
+        with contextlib.suppress(ValueError):
+            temperatures.append(float(text.strip().removeprefix("(").removesuffix(")")))
+    return temperatures
