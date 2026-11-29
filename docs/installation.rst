@@ -32,11 +32,16 @@ On Debian or Ubuntu, install the system packages:
 
    sudo apt-get install -y libopenmpi-dev openmpi-bin libpetsc-real-dev pkg-config libeigen3-dev
 
-On macOS, install them with Homebrew:
+On macOS, install them from conda-forge, for example with Miniforge. The PETSc
+of Homebrew is built without hypre and MUMPS. The environment also gives the
+compilers that its MPI library calls, and their OpenMP:
 
 .. code-block:: console
 
-   brew install open-mpi petsc pkg-config eigen
+   conda create -n dualmesh -c conda-forge python petsc openmpi pkg-config eigen cmake ninja c-compiler cxx-compiler llvm-openmp
+   conda activate dualmesh
+
+Install the package in that environment.
 
 To use a PETSc that you built from source, add its pkg-config folder to the
 search path of pkg-config:

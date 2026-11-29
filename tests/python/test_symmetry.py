@@ -210,7 +210,9 @@ schemes += [("DMCDM", "upwind"), ("DMCDM", "limited")]
 @pytest.mark.parametrize("method, scheme", schemes)
 def test_natural_convection(method, scheme):
     """A cavity heated on the left and cooled on the right is symmetric under the point
-    reflection through its centre: T and the velocity are odd, the pressure even."""
+    reflection through its centre: T and the velocity are odd, the pressure even. Newton's method
+    starts from the symmetric state, T = 0, the mean of the walls, so that every iterate is
+    symmetric and the solution is so to round-off, whatever path Newton's method takes."""
     problem = dualmesh.engine.Problem(mesh((0, 1), (0, 1), (10, 10)), method=method)
     flow = problem.add_physics(
         "fluid_dynamics", dynamic_viscosity=0.71, density=1.0, formulation="equal_order"
@@ -221,6 +223,7 @@ def test_natural_convection(method, scheme):
         density=1.0,
         specific_heat_capacity=1.0,
         advection_scheme=scheme,
+        initial_condition=0.0,
     )
     problem.add_coupling(
         "nonisothermal_flow",

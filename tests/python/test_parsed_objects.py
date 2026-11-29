@@ -248,8 +248,9 @@ def test_an_axial_parsed_eigenstrain_stretches_only_along_the_axis():
             property_name="expansion",
         )
 
+    # The free bar stretches as u = (0, 0, 1e-3 z), sampled at the corner z = 1 - 1e-9 (_free_bar).
     u = _free_bar(axial)
-    assert u == pytest.approx([0.0, 0.0, 1e-3], abs=1e-12)
+    assert u == pytest.approx([0.0, 0.0, 1e-3 * (1 - 1e-9)], abs=1e-15)
 
 
 @pytest.mark.parametrize("time_scheme", ["backward_Euler", "Crank-Nicolson"])

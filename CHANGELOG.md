@@ -858,6 +858,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- macOS takes PETSc from conda-forge, in the installation guide and in CI. The
+  PETSc of Homebrew is built without hypre and MUMPS, which the solvers use.
 - `write_mesh` writes the blocks of a mesh, with their names, and its side
   sets as the physical groups of Gmsh in a Gmsh 2.2 file (`.msh`), so
   `read_mesh` gives the mesh back. A written mesh lost them. Another format,

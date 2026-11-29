@@ -1,7 +1,14 @@
 name: MPI and PETSc
 description: >-
   Install MPI, PETSc with hypre and MUMPS, Eigen and pkg-config, which every build of
-  dualmesh needs. Linux takes the Ubuntu packages, macOS those of Homebrew.
+  dualmesh needs. Linux takes the Ubuntu packages. macOS takes conda-forge, whose PETSc has
+  hypre and MUMPS (that of Homebrew has neither), with its compilers, its OpenMP and the Python
+  of the job, in an environment whose programs come first on the path of the later steps.
+inputs:
+  python-version:
+    description: The Python of the conda-forge environment on macOS. Linux takes setup-python.
+    required: false
+    default: "3.12"
 runs:
   using: composite
   steps:
@@ -13,5 +20,28 @@ runs:
         sudo apt-get install -y libopenmpi-dev openmpi-bin libpetsc-real-dev pkg-config libeigen3-dev
     - name: Install on macOS
       if: runner.os == 'macOS'
+      uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
+      with:
+        environment-name: dualmesh
+        create-args: >-
+          python=${{ inputs.python-version }} petsc openmpi pkg-config eigen cmake ninja
+          c-compiler cxx-compiler llvm-openmp
+        condarc: |
+          channels:
+            - conda-forge
+    - name: Use the environment on macOS
+      if: runner.os == 'macOS'
       shell: bash
-      run: brew install open-mpi petsc pkg-config eigen
+      # The steps of the jobs run a plain bash, which does not activate the environment, so its
+      # programs, its compilers (which the MPI wrappers name), the SDK of the compilers and the
+      # pkg-config files of PETSc are set here for every later step.
+      run: |
+        prefix="$MAMBA_ROOT_PREFIX/envs/dualmesh"
+        echo "$prefix/bin" >> "$GITHUB_PATH"
+        {
+          echo "CC=$prefix/bin/clang"
+          echo "CXX=$prefix/bin/clang++"
+          echo "SDKROOT=$(xcrun --show-sdk-path)"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig"
+          echo "CMAKE_PREFIX_PATH=$prefix"
+        } >> "$GITHUB_ENV"
